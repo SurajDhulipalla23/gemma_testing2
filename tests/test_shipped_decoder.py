@@ -110,21 +110,34 @@ class TestEncodingRegistration:
 class TestModuleBehaviour:
     """Properties the card's forward pass guarantees, checked on real tensors."""
 
-    def _module(self):
-        from cgablate.decoder.shipped import build_module
-        return build_module(12, [32, 32, 32]).eval()
-
-    def test_predicted_expression_stays_non_negative(self):
+    def _module(self, seed: int = 0):
         import torch
 
-        m = self._module()
+        from cgablate.decoder.shipped import build_module
+
+        # Seeded: the weights are random here, so without this the test's
+        # outcome depends on the init draw. It was unseeded once and passed by
+        # luck, which is worse than failing.
+        torch.manual_seed(seed)
+        return build_module(12, [32, 32, 32]).eval()
+
+    @pytest.mark.parametrize("seed", [0, 1, 2, 3, 4])
+    def test_predicted_expression_stays_non_negative(self, seed):
+        import torch
+
+        m = self._module(seed)
+        torch.manual_seed(seed + 100)
         feats = torch.randn(64, 12)
         ctrl = torch.rand(64) * 2.0
         with torch.no_grad():
             delta = m(feats, ctrl).ravel()
-        # The ELU-like branch keeps baseline + delta above zero, which is the
-        # documented reason the activation exists.
-        assert torch.all(ctrl + delta > 0)
+        # The ELU-like branch exists to keep baseline + delta non-negative, so
+        # the predicted expression is never negative. The guarantee is exact in
+        # real arithmetic but only holds to float32 precision here: for a very
+        # negative pre-activation the negative branch approaches exactly
+        # -control, so the sum lands on zero from above and can tip a hair below.
+        total = ctrl + delta
+        assert torch.all(total >= -1e-6), float(total.min())
 
     def test_output_shape_is_one_scalar_per_row(self):
         import torch

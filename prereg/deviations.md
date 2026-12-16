@@ -374,10 +374,16 @@ gene set (floor). Metric is Pearson on the LFC, which is the card's Pearson Δ.
 
 | k | floor (random) | shuffled | oracle |
 |---|---|---|---|
-| 200 | +0.4353 | +0.4664 | +0.6131 |
-| 1000 | +0.2405 | +0.3785 | +0.6629 |
-| 2000 | +0.1898 | +0.3898 | +0.7144 |
-| 4000 | +0.1418 | +0.3809 | **+0.7450** |
+| 200 | +0.4340 | +0.4636 | +0.6131 |
+| 500 | +0.3119 | +0.3957 | +0.6197 |
+| 1000 | +0.2419 | +0.3777 | +0.6629 |
+| 2000 | +0.1918 | +0.3921 | +0.7144 |
+| 4000 | +0.1452 | +0.3811 | **+0.7450** |
+
+Reproduced by ``scripts/characterize_shipped.py --seed 0``; the oracle column is
+deterministic, the other two are random draws and move in the third decimal with
+the seed. Figures above were first obtained from ad-hoc probes and have been
+restated here as that script emits them.
 
 Reference points on the same 131 perturbations: D1, the in-prompt mean shift
 alone, is +0.5432; the card reports CellGemma 0.74 ± 0.02 and a mean-shift
@@ -394,7 +400,7 @@ baseline of 0.53 ± 0.05.
    system is D1, not D6.
 
 2. **Order carries more than membership.** At k=2000, destroying the order of the
-   oracle's own gene set costs 0.325 of the 0.525 the oracle gains over the
+   oracle's own gene set costs 0.322 of the 0.523 the oracle gains over the
    floor; set membership alone retains the rest. On the residual metric the split
    is sharper: identity-only +0.283 against identity-plus-order +0.681.
 

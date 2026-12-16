@@ -157,14 +157,25 @@ python scripts/build_dataset.py norman --input data/norman --decoder-dir data/ce
 the card reports **0.53 ± 0.05**. That is the first evidence our build and the
 published one measure the same quantity.
 
+Every number below is produced by one command, so it can be checked rather
+than taken on trust:
+
+```bash
+python scripts/characterize_shipped.py --dataset norman --decoder-dir data/cellgemma/decoders/norman
+```
+
 The shipped decoder's expressible range, same 131 perturbations, Pearson Δ:
 
 | k | floor (random list) | shuffled | oracle |
 |---|---|---|---|
-| 200 | +0.4353 | +0.4664 | +0.6131 |
-| 1000 | +0.2405 | +0.3785 | +0.6629 |
-| 2000 | +0.1898 | +0.3898 | +0.7144 |
-| 4000 | +0.1418 | +0.3809 | **+0.7450** |
+| 200 | +0.4340 | +0.4636 | +0.6131 |
+| 500 | +0.3119 | +0.3957 | +0.6197 |
+| 1000 | +0.2419 | +0.3777 | +0.6629 |
+| 2000 | +0.1918 | +0.3921 | +0.7144 |
+| 4000 | +0.1452 | +0.3811 | **+0.7450** |
+
+(`--seed 0`. The oracle column is deterministic; the floor and shuffled columns
+are random draws and move in the third decimal with the seed.)
 
 Three things follow:
 
@@ -174,7 +185,7 @@ Three things follow:
   specified measures corruption, not ignorance — the honest no-information
   reference here is D1.
 - **Order carries more than membership.** At k=2000, destroying the oracle's
-  ordering costs 0.325 of the 0.525 it gains over the floor.
+  ordering costs 0.322 of the 0.523 it gains over the floor.
 - **The published gap is about the whole expressible range.** Mean shift
   (+0.5432) to oracle (+0.7450) is a band of **0.2018 [0.1696, 0.2371]**; the
   card's published improvement on this split is 0.74 − 0.53 = **0.21**. So on
@@ -217,6 +228,7 @@ refuses to run rather than substitute a stand-in.
 | Script | Phase | Gate |
 |---|---|---|
 | `scripts/build_dataset.py` | 0 — data | Convert a release into the interchange format. Norman implemented. |
+| `scripts/characterize_shipped.py` | 1 — the **released** decoder | Parameter count, audit, D1 against the published baseline, and the truncation ladder. Needs no LM. |
 | `scripts/reproduce_modelcard.py` | 0 — reproduction | Reproduce ≥ 2 model-card values on different datasets to tolerance. Exits non-zero otherwise. **Do not build arms on an unverified pipeline.** |
 | `scripts/characterize_decoder.py` | 1 — decoder | Record parameters, architecture, encoding; establish floor and ceiling over ≥ 5 seeds. If the ceiling is not resolvably above the floor, *that is the paper*. |
 | `scripts/run_pilot.py` | 2 — pilot | Full ladder on one dataset; compute copy rate first, since it may reshape the study. Finalise the preregistration. |
