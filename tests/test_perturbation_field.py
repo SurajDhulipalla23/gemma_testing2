@@ -1,0 +1,150 @@
+"""Tests for the perturbation field, the part of the prompt the card is pickiest about.
+
+The card says to describe a genetic perturbation with its knowledge-graph
+sentence "rather than the bare gene symbol", and to write a combinatorial
+perturbation as each single one in full. Substituting a symbol for a sentence
+changes the model's input without changing anything visible in the scored
+output, so these are correctness tests, not formatting tests.
+"""
+
+from __future__ import annotations
+
+import json
+
+import numpy as np
+import pytest
+
+from cgablate.pipeline.perturbation import (
+    CANDIDATE_FIELDS,
+    GENETIC_FIELD,
+    LEGACY_SYMBOL_ALIASES,
+    MissingKgSentences,
+    canonical_symbol,
+    coverage,
+    describe_genetic,
+    load_kg_sentences,
+    with_kg_descriptions,
+)
+
+KG = {
+    "AHR": "AHR functional AIP\nAHR functional ARNT",
+    "FEV": "FEV functional SLC6A4",
+    "MIDEAS": "MIDEAS functional SIN3A",
+    "TGFBR2": "TGFBR2 functional SMAD3",
+}
+
+
+class TestDescribeGenetic:
+    def test_single_uses_the_sentence_not_the_symbol(self):
+        out = describe_genetic(["AHR"], KG)
+        assert out == f"{GENETIC_FIELD} AHR functional AIP\nAHR functional ARNT"
+        # The bare symbol alone must never be the whole description.
+        assert out != f"{GENETIC_FIELD} AHR"
+
+    def test_combination_writes_each_perturbation_in_full(self):
+        out = describe_genetic(["AHR", "FEV"], KG)
+        assert out.count(GENETIC_FIELD) == 2
+        assert "AHR functional ARNT" in out and "FEV functional SLC6A4" in out
+        # Order follows the caller's, and each entry carries its own label.
+        assert out.index("AHR functional AIP") < out.index("FEV functional SLC6A4")
+
+    def test_field_label_is_a_parameter(self):
+        out = describe_genetic(["AHR"], KG, field="Gene activation:")
+        assert out.startswith("Gene activation: ")
+        assert GENETIC_FIELD not in out
+
+    def test_candidate_fields_lead_with_the_documented_label(self):
+        # The card documents exactly one genetic label; the alternative exists
+        # only to resolve the CRISPRa gap empirically, never as a silent guess.
+        assert CANDIDATE_FIELDS[0] == GENETIC_FIELD
+        assert len(CANDIDATE_FIELDS) >= 2
+
+    def test_absent_gene_raises_rather_than_falling_back(self):
+        with pytest.raises(MissingKgSentences, match="NOSUCHGENE"):
+            describe_genetic(["NOSUCHGENE"], KG)
+
+
+class TestLegacyAliases:
+    def test_alias_keys_are_upper_cased(self):
+        """The lookup upper-cases the symbol first, so a mixed-case key here
+        would never match. It did not, for C3orf72, until this was fixed."""
+        assert all(k == k.upper() for k in LEGACY_SYMBOL_ALIASES)
+
+    def test_legacy_symbol_resolves_when_the_new_one_is_present(self):
+        assert canonical_symbol("ELMSAN1", KG) == "MIDEAS"
+        assert describe_genetic(["ELMSAN1"], KG).endswith("MIDEAS functional SIN3A")
+
+    def test_alias_is_not_applied_when_the_original_is_known(self):
+        kg = dict(KG, ELMSAN1="ELMSAN1 functional X")
+        assert canonical_symbol("ELMSAN1", kg) == "ELMSAN1"
+
+    def test_alias_is_not_applied_when_the_target_is_also_absent(self):
+        kg = {"AHR": KG["AHR"]}
+        # MIDEAS is absent too, so nothing is redirected and the gene is
+        # reported missing rather than pointed at something that is not there.
+        assert canonical_symbol("ELMSAN1", kg) == "ELMSAN1"
+        with pytest.raises(MissingKgSentences):
+            describe_genetic(["ELMSAN1"], kg)
+
+    def test_unknown_symbol_passes_through_upper_cased(self):
+        assert canonical_symbol("tp53", KG) == "TP53"
+
+
+class TestDatasetRewrite:
+    def _dataset(self):
+        from cgablate.data import SyntheticSpec, make_dataset
+
+        return make_dataset(SyntheticSpec(name="syn", n_genes=20, n_perturbations=4,
+                                          seed=0))
+
+    def test_missing_cases_are_dropped_and_reported_not_described_differently(self):
+        ds = self._dataset()
+        # None of the synthetic perturbations are in KG.
+        new, missing = with_kg_descriptions(ds, KG, skip_missing=True)
+        assert len(missing) == len(ds.cases)
+        assert new.cases == ()
+        assert "dropped for absent kg sentences" in new.notes
+
+    def test_without_skip_the_first_absent_case_raises(self):
+        with pytest.raises(MissingKgSentences):
+            with_kg_descriptions(self._dataset(), KG, skip_missing=False)
+
+    def test_notes_record_which_field_label_was_used(self):
+        ds = self._dataset()
+        new, _ = with_kg_descriptions(ds, KG, field="Gene activation:",
+                                      skip_missing=True)
+        assert "perturbation_field='Gene activation:'" in new.notes
+
+    def test_rewrite_preserves_everything_but_the_description(self):
+        from cgablate.types import Dataset, GenePanel, PerturbationCase
+
+        panel = GenePanel(genes=("AHR", "FEV"),
+                          baseline_expression=np.array([1.0, 2.0]),
+                          detection_rate=np.array([0.5, 0.5]))
+        case = PerturbationCase(
+            dataset="d", perturbation="AHR+FEV", cell_context="K562", split="test",
+            source_ranking=("FEV", "AHR"), mean_shift=None,
+            mean_shift_lfc=np.zeros(2), true_lfc=np.ones(2),
+            perturbation_description="old", seen_in_training=False,
+        )
+        ds = Dataset(name="d", panel=panel, cases=(case,), decoder_name="d", assay="a")
+        new, missing = with_kg_descriptions(ds, KG)
+        assert missing == []
+        out = new.cases[0]
+        assert out.perturbation == case.perturbation
+        assert out.split == case.split
+        np.testing.assert_array_equal(out.true_lfc, case.true_lfc)
+        assert out.perturbation_description.count(GENETIC_FIELD) == 2
+
+
+class TestLoading:
+    def test_loads_and_upper_cases_keys(self, tmp_path):
+        path = tmp_path / "kg.json"
+        path.write_text(json.dumps({"ahr": " AHR functional AIP "}))
+        kg = load_kg_sentences(path)
+        assert kg == {"AHR": "AHR functional AIP"}
+
+    def test_coverage_counts_resolvable_genes(self):
+        assert coverage(["AHR", "FEV"], KG) == 1.0
+        assert coverage(["AHR", "NOPE"], KG) == 0.5
+        assert coverage([], KG) == 0.0

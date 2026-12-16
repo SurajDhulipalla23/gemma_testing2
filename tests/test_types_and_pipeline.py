@@ -178,11 +178,51 @@ class TestPromptRendering:
         assert not _has_section(p1.text, "Mean Global prediction:")  # not as a field
 
     def test_p2_permutes_but_preserves_the_baseline_gene_set(self, small_dataset):
+        from cgablate.pipeline.prompt import mean_global_list
+
         case = small_dataset.cases[0]
         rng = np.random.default_rng(0)
         p2 = render(case, small_dataset, variant="P2", rng=rng, warn_unverified=False)
         line = [l for l in p2.text.split("\n") if l.startswith("Mean Global")][0]
-        assert set(line.split()[3:]) == set(case.mean_shift.tokens)
+        # The field is the card's unsigned expression-ranked list, not a signed
+        # residual ranking: P2 permutes that list's order and nothing else.
+        expected = mean_global_list(case, small_dataset.panel)
+        assert set(line.split()[3:]) == set(expected)
+
+    def test_mean_global_field_is_unsigned_and_expression_ranked(self, small_dataset):
+        """Guards a Phase 0 error that would invalidate every generation.
+
+        This field was once rendered from ``case.mean_shift.tokens`` -- signed
+        +GENE/-GENE residual tokens. The card renders the genes of
+        ``max(0, control + mean_delta)`` ranked by expression, unsigned. Only
+        the model's *output* carries signs.
+        """
+        from cgablate.pipeline.prompt import mean_global_list
+
+        case = small_dataset.cases[0]
+        ref = render(case, small_dataset, variant="reference", warn_unverified=False)
+        line = [l for l in ref.text.split("\n") if l.startswith("Mean Global")][0]
+        genes = line.split()[3:]
+        assert genes, "the field rendered empty"
+        assert not any(g.startswith(("+", "-")) for g in genes)
+
+        panel = small_dataset.panel
+        profile = np.maximum(
+            0.0, np.asarray(panel.baseline_expression) + np.asarray(case.mean_shift_lfc)
+        )
+        expected = mean_global_list(case, panel)
+        assert tuple(genes) == expected[: len(genes)]
+        # Ranked by that profile, highest first, zeros excluded.
+        values = [profile[panel.index(g)] for g in genes]
+        assert all(a >= b for a, b in zip(values, values[1:]))
+        assert all(v > 0 for v in values)
+
+    def test_prompt_ends_with_the_target_cue(self, small_dataset):
+        case = small_dataset.cases[0]
+        ref = render(case, small_dataset, variant="reference", warn_unverified=False)
+        # The model continues from "Target: "; without it nothing cues the list.
+        assert ref.text.endswith("Target: ")
+        assert ref.text.rstrip().endswith("Target:")
 
     def test_p5_is_information_preserving(self, small_dataset):
         # P5 is the load-bearing control: it must change formatting only, so the

@@ -28,10 +28,11 @@ from typing import Callable, Mapping
 import numpy as np
 
 from ..provenance import hash_obj, stable_hash
-from ..types import Dataset, GeneRanking, PerturbationCase, Prompt
+from ..types import Dataset, GenePanel, GeneRanking, PerturbationCase, Prompt
 
 __all__ = ["PromptTemplate", "PromptVariant", "VARIANTS", "render", "render_all",
-           "REFERENCE_PREAMBLE", "TURN_FORMAT", "REFERENCE_SAMPLING"]
+           "REFERENCE_PREAMBLE", "TURN_FORMAT", "REFERENCE_SAMPLING",
+           "mean_global_list"]
 
 #: The reference preamble, **word for word** from the model card's Getting
 #: Started example (google/cellgemma-e4b, retrieved 2026-12-16).
@@ -178,6 +179,31 @@ def _mismatched_source(
     return pick.source_ranking
 
 
+def mean_global_list(
+    case: PerturbationCase, panel: GenePanel, k: int = 1000
+) -> tuple[str, ...]:
+    """The card's ``Mean Global prediction:`` field: an **unsigned** gene list.
+
+    From the card's own ``build_prompt``, this field is
+    ``top_genes(max(0, control + mean_delta))`` -- the genes of the mean-shifted
+    baseline *profile*, ranked by expression, highest first, keeping only genes
+    above zero. It is NOT a signed ``+GENE``/``-GENE`` differential list; only
+    the model's output carries signs.
+
+    An earlier version of this file emitted ``case.mean_shift.tokens`` here,
+    which is a signed residual ranking: the wrong kind of object, not merely
+    different content. Every generation made with it would have been scored as
+    though it came from the reference prompt.
+    """
+    profile = np.maximum(
+        0.0,
+        np.asarray(panel.baseline_expression, dtype=float)
+        + np.asarray(case.mean_shift_lfc, dtype=float),
+    )
+    order = np.argsort(-profile, kind="stable")
+    return tuple(panel.genes[i] for i in order if profile[i] > 0)[:k]
+
+
 def render(
     case: PerturbationCase,
     dataset: Dataset,
@@ -202,11 +228,13 @@ def render(
     if var.mismatch_source:
         source = _mismatched_source(case, dataset, rng)  # type: ignore[arg-type]
 
-    mean_global: GeneRanking | None = case.mean_shift
+    mean_global: tuple[str, ...] | None = mean_global_list(
+        case, dataset.panel, template.mean_global_length
+    )
     if var.shuffle_mean_global:
-        tokens = list(case.mean_shift.tokens)
-        rng.shuffle(tokens)  # type: ignore[union-attr]
-        mean_global = GeneRanking.from_tokens(tokens)
+        shuffled = list(mean_global)
+        rng.shuffle(shuffled)  # type: ignore[union-attr]
+        mean_global = tuple(shuffled)
     if var.drop_mean_global:
         mean_global = None
 
@@ -219,7 +247,7 @@ def render(
     if mean_global is not None:
         lines.append(
             f"{template.mean_global_label} "
-            f"{_format_list(mean_global.tokens, template.list_separator, template.mean_global_length)}"
+            f"{_format_list(mean_global, template.list_separator, template.mean_global_length)}"
         )
 
     if var.reformat:
@@ -231,6 +259,11 @@ def render(
         text = "\n\n".join(line.replace(" ", "  ") for line in lines)
     else:
         text = template.separator.join(lines)
+
+    # The generation cue. The card ends the prompt with "Target: " after a
+    # single newline, not a blank line, and the model continues from it.
+    if template.target_label:
+        text = f"{text}{template.target_separator}{template.target_label}"
 
     return Prompt(
         case_id=case.case_id,
