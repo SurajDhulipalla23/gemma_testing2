@@ -30,3 +30,11 @@ __all__ = [
     "assert_enough_seeds",
     "MIN_SEEDS",
 ]
+
+from .shipped import (  # noqa: E402
+    ShippedDecoderConfig,
+    ShippedExpressionDecoder,
+    ranking_features,
+)
+
+__all__ += ["ShippedExpressionDecoder", "ShippedDecoderConfig", "ranking_features"]

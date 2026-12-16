@@ -1,9 +1,21 @@
 """Encoding a ranked gene list into decoder input.
 
-Phase 1 must determine the shipped decoder's *actual* input encoding from code
-(one-hot? rank-weighted? truncated at k?).  Until then this module offers the
-plausible schemes behind one switch, so that the finding can be recorded as a
-config change rather than a rewrite.
+Phase 1 asked which encoding the shipped decoder *actually* uses -- one-hot?
+rank-weighted? truncated at k? **The answer, read off the released weights, is
+none of them.** ``decoders/<dataset>/`` scores one (gene, rank) pair at a time
+from twelve features::
+
+    [is_up, rank, n_up, n_down] + task_one_hot(8)
+
+plus that gene's baseline expression. There is no vector over the panel, no
+truncation, and -- decisively -- no gene identity anywhere in the input. See
+:mod:`cgablate.decoder.shipped`, which loads the real module.
+
+The panel-vector schemes below are therefore *our* decoders, used for the
+RETRAINED arms where a protocol-matched refit is what the arm calls for. They
+are not the shipped encoding, and a REFERENCE arm must not use them. The
+``shipped_per_gene`` scheme names the real one so that a ``DecoderInfo`` can
+report it honestly; it has no vector form, so :func:`encode` rejects it.
 
 The encoding is also where several arms get their teeth:
 
@@ -21,9 +33,14 @@ import numpy as np
 
 from ..types import GenePanel, GeneRanking
 
-__all__ = ["RankEncoding", "encode", "encode_many"]
+__all__ = ["RankEncoding", "encode", "encode_many", "SCHEMES",
+           "VECTOR_SCHEMES", "SHIPPED_SCHEME"]
 
-SCHEMES = ("signed_onehot", "rank_weighted", "rank_reciprocal")
+#: Panel-vector schemes usable by our own refits, plus the shipped decoder's
+#: own per-gene scheme, which has no vector form (see the module docstring).
+VECTOR_SCHEMES = ("signed_onehot", "rank_weighted", "rank_reciprocal")
+SHIPPED_SCHEME = "shipped_per_gene"
+SCHEMES = VECTOR_SCHEMES + (SHIPPED_SCHEME,)
 
 
 @dataclass(frozen=True)
@@ -43,7 +60,19 @@ class RankEncoding:
         if self.top_k is not None and self.top_k < 0:
             raise ValueError("top_k must be >= 0")
 
+    @property
+    def is_shipped(self) -> bool:
+        """True for the released decoder's per-gene scheme, which has no
+        panel-vector form and is applied by the decoder itself."""
+        return self.scheme == SHIPPED_SCHEME
+
     def n_features(self, panel: GenePanel) -> int:
+        if self.is_shipped:
+            raise ValueError(
+                f"{SHIPPED_SCHEME!r} scores one (gene, rank) pair at a time and "
+                "has no vector over the panel; it is applied by "
+                "ShippedExpressionDecoder, not by encode()"
+            )
         if self.sign_counts_only:
             return 2
         return panel.n_genes + (2 if self.append_sign_counts else 0)

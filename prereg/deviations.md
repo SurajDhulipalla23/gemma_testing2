@@ -191,6 +191,116 @@ generations exist, and D2 correctly refuses rather than substituting a stand-in.
 
 ---
 
+## 2026-12-16 — The reference artifacts were read; three assumptions were wrong
+
+**Spec:** Standing rules 2 and 4 -- match the reference training protocol and the
+published metric exactly. Phase 1 (Sec. 9) requires the decoder's actual
+architecture, parameter count and input encoding to be read from code.
+
+**What was found.** `google/cellgemma-e4b` was released 2026-12-01 and its card,
+weights and decoders are public. `decoders/norman/` was downloaded (12,100
+bytes) and loaded. Three assumptions baked into this harness were wrong:
+
+1. **Decoder size.** Assumed a decoder on the order of 10^6 parameters; the
+   ridge stand-in reported 4,002,000. The released decoder has
+   `input_dim=12`, `hidden_dims=[32, 32, 32]` and **2,619 learnable
+   parameters** -- about 1.7 million times smaller than the LM's 4.5B
+   effective parameters. "The small dataset-specific MLP" is smaller than the
+   phrase suggests by three orders of magnitude.
+
+2. **Input encoding.** Assumed a vector over the gene panel (one-hot,
+   rank-weighted or rank-reciprocal, possibly truncated). The real decoder
+   scores **one (gene, rank) pair at a time** from twelve features --
+   `[is_up, rank, n_up, n_down] + task_one_hot(8)` -- plus that gene's
+   baseline expression. **No feature encodes gene identity.** Two different
+   genes at the same position in the same-shaped list receive byte-identical
+   input; there is a test for this. Every bit of gene-identity information in
+   a prediction therefore arrives through which genes Stage 1 named and in
+   what order, which is exactly the quantity the credit decomposition prices.
+   A further consequence: genes Stage 1 does not name keep a residual of
+   exactly zero and fall back to the mean shift.
+
+3. **The prompt.** `DEFAULT_PREAMBLE` was a plausible paraphrase of our own
+   invention and was wrong in every clause. The card gives the preamble
+   verbatim and states that the template is fixed and that changing it
+   degrades predictions. It is now transcribed word for word, with the Gemma 4
+   turn wrapper, the `Target: ` suffix, the blank-line section separators and
+   the evaluation sampling configuration (`do_sample=True`, `temperature=0.7`,
+   `max_new_tokens=8192`). `verified_against_reference` is now True and
+   `template_id` is `modelcard-2026-12-01`. P5 measures prompt-format
+   sensitivity, so a wrong reference would have made P5 measure nothing.
+
+**Consequence:** The ridge decoder is not a stand-in for the shipped one in any
+useful sense -- different size, different input, different output
+parameterisation. RETRAINED arms (D6, D7) remain valid as statements about a
+protocol-matched refit. REFERENCE arms must use
+`cgablate.decoder.shipped.ShippedExpressionDecoder`, which loads the released
+weights rather than rebuilding them (`reimplemented=False`).
+
+---
+
+## 2026-12-16 — Our preprocessing does not match the card's; shipped-decoder numbers withheld
+
+**Spec:** Sec. 13 -- a metric definition mismatch is the project's most
+dangerous silent failure.
+
+**Deviation/finding:** The shipped decoder was run on our Norman build and the
+result is **not reportable**. Diagnostics:
+
+- The card pseudobulks raw counts, then library-size normalises, then applies
+  log1p. Our adapter normalises and log1p's *per cell*, then averages per
+  perturbation. These do not commute.
+- Against the released `k562` control cells in `controls_sample.json`, our
+  panel's baseline expression is **3.1x smaller at the median** (0.171 vs
+  0.536 over non-zeros). The decoder's output branch is
+  `ctrl_safe * (exp(x / ctrl_safe) - 1)`, which is acutely sensitive to the
+  scale of the baseline it is handed.
+- Our panel is 2,000 highly variable genes; the reference gene set is about
+  18,200 protein-coding genes.
+- Our baseline is a mean across control cells; the card's is a single control
+  cell's profile.
+
+The symptom that exposed it: fed a **perfect** oracle DE ranking at k=10, the
+shipped decoder scored -0.22 on the residual, *worse* than a random ranking at
+-0.01. A decoder behaving sanely cannot do that. The numbers are therefore
+evidence of an input mismatch, not a measurement of CellGemma, and are recorded
+here rather than published.
+
+For reference while this is fixed: the released `mean_delta_global.json` covers
+80.8% of our panel and correlates +0.8703 with the mean shift our adapter
+computes, so the adapter is close but not equivalent.
+
+**Consequence:** No REFERENCE-arm result may be reported until the adapter
+pseudobulks and uses the reference gene set. D6/D7 under the ridge refit are
+unaffected, since they never touch the shipped decoder or its expected input
+scale. Rebuilding requires re-downloading the GEO matrix, which was deleted at
+the user's request after the previous build.
+
+---
+
+## 2026-12-16 — P1 and P3 inherit a preamble confound from the real prompt
+
+**Spec:** Sec. 5 -- each prompt variant changes exactly one field.
+
+**Deviation:** P1 (drop the in-prompt mean-shift field) and P3 (drop the source
+field) leave the preamble untouched, so the prompt still says "You are given the
+dataset-wide average prediction in 'Mean Global prediction:'" when that field
+has been removed.
+
+**Reason:** The alternative -- amending the preamble to match -- changes two
+things at once in an arm whose purpose is to isolate one. Neither choice is
+clean. Leaving the preamble fixed keeps the reference text exactly as released
+and confines the change to the field itself.
+
+**Consequence:** P1 and P3 measure "field removed, instructions unchanged", not
+"field removed from a self-consistent prompt". A model that conditions on the
+preamble's promise may react to the inconsistency rather than to the missing
+information, which would inflate the apparent importance of both fields. Any P1
+or P3 result must carry this caveat. A test pins the behaviour so it cannot
+later be mistaken for a bug.
+
+---
+
 ---
 
 ## Template for new entries

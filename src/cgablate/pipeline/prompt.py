@@ -30,29 +30,65 @@ import numpy as np
 from ..provenance import hash_obj, stable_hash
 from ..types import Dataset, GeneRanking, PerturbationCase, Prompt
 
-__all__ = ["PromptTemplate", "PromptVariant", "VARIANTS", "render", "render_all"]
+__all__ = ["PromptTemplate", "PromptVariant", "VARIANTS", "render", "render_all",
+           "REFERENCE_PREAMBLE", "TURN_FORMAT", "REFERENCE_SAMPLING"]
 
-DEFAULT_PREAMBLE = (
-    "You are predicting the transcriptional response to a perturbation. "
-    "List the residual differentially expressed genes relative to the mean "
-    "global prediction, most significant first, as +GENE for up-regulated and "
-    "-GENE for down-regulated."
+#: The reference preamble, **word for word** from the model card's Getting
+#: Started example (google/cellgemma-e4b, retrieved 2026-12-16).
+#:
+#: The card states that CellGemma was trained on a fixed prompt template, that
+#: changing it degrades predictions, and that this preamble must be used
+#: verbatim. An earlier draft of this file carried a plausible-sounding
+#: paraphrase instead; it was wrong in every clause, and any generation made
+#: with it would have been scored as though it came from the reference prompt.
+#: P5 (reformat) exists to measure exactly that sensitivity -- so the reference
+#: must be the real thing or P5 measures nothing.
+REFERENCE_PREAMBLE = (
+    "Examine how the single-cell sample, captured in 'Source:', responds "
+    "transcriptionally to the perturbation under the stated experimental "
+    "conditions. You are given the dataset-wide average prediction in 'Mean "
+    "Global prediction:' and you need to predict the residual from that mean "
+    "to the true final expression."
 )
+
+#: Kept as an alias so existing references resolve to the verified text.
+DEFAULT_PREAMBLE = REFERENCE_PREAMBLE
+
+#: Gemma 4 turn wrapper. Tokenize with ``add_special_tokens=False`` so ``<bos>``
+#: is not added twice -- the card is explicit about this.
+TURN_FORMAT = "<bos><|turn>user\n{prompt}<turn|>\n<|turn>model\n"
+
+#: Sampling configuration that the card says matches the evaluation setup.
+#: Note ``do_sample=True``: the reference numbers are from *sampled* generations,
+#: so a single greedy decode per perturbation would not reproduce them, and
+#: generation variance is part of the system being measured.
+REFERENCE_SAMPLING = {
+    "do_sample": True,
+    "temperature": 0.7,
+    "max_new_tokens": 8192,
+}
 
 
 @dataclass(frozen=True)
 class PromptTemplate:
     """The reference prompt layout.  Treat every field as Phase 0 output."""
 
-    preamble: str = DEFAULT_PREAMBLE
+    preamble: str = REFERENCE_PREAMBLE
     source_label: str = "Source:"
     mean_global_label: str = "Mean Global prediction:"
+    target_label: str = "Target: "
     source_length: int = 1000
     mean_global_length: int = 1000
-    separator: str = "\n"
+    #: Sections are separated by a blank line; only ``Target:`` follows a single
+    #: newline, matching the card's build_prompt exactly.
+    separator: str = "\n\n"
+    target_separator: str = "\n"
     list_separator: str = " "
-    template_id: str = "modelcard-sec2-draft"
-    verified_against_reference: bool = False
+    turn_format: str = TURN_FORMAT
+    template_id: str = "modelcard-2026-12-01"
+    #: True: preamble, labels, section order, list length and turn format were
+    #: all checked against google/cellgemma-e4b's card on 2026-12-16.
+    verified_against_reference: bool = True
 
     @property
     def fingerprint(self) -> str:

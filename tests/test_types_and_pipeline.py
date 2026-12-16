@@ -113,6 +113,12 @@ class TestParsing:
         assert not rep.ok
 
 
+def _has_section(text: str, label: str) -> bool:
+    """True when ``label`` begins a line, i.e. appears as a prompt field rather
+    than as a mention inside the preamble's prose."""
+    return any(line.startswith(label) for line in text.split("\n"))
+
+
 class TestPromptRendering:
     def test_reference_prompt_has_both_data_fields(self, small_dataset):
         case = small_dataset.cases[0]
@@ -124,8 +130,11 @@ class TestPromptRendering:
         # Standing rule 4 / Phase 0: an unverified template must never be used
         # silently, since a template mismatch invalidates every arm at once.
         case = small_dataset.cases[0]
+        unverified = PromptTemplate(
+            template_id="hand-rolled", verified_against_reference=False
+        )
         with pytest.warns(UserWarning, match="not verified"):
-            render(case, small_dataset, warn_unverified=True)
+            render(case, small_dataset, unverified, warn_unverified=True)
 
     def test_verified_template_does_not_warn(self, small_dataset, recwarn):
         case = small_dataset.cases[0]
@@ -137,8 +146,11 @@ class TestPromptRendering:
         case = small_dataset.cases[0]
         ref = render(case, small_dataset, variant="reference", warn_unverified=False)
         p1 = render(case, small_dataset, variant="P1", warn_unverified=False)
-        assert "Mean Global prediction:" not in p1.text
-        assert "Source:" in p1.text
+        # The verified preamble *mentions* both labels in its instruction
+        # text, so presence is tested on the labelled SECTION, not on the
+        # substring. See test_p1_leaves_the_preamble_referring_to_a_dropped_field.
+        assert not _has_section(p1.text, "Mean Global prediction:")
+        assert _has_section(p1.text, "Source:")
         # The Source field itself is byte-identical: only one field changed.
         src = lambda t: [l for l in t.split("\n") if l.startswith("Source:")][0]
         assert src(p1.text) == src(ref.text)
@@ -146,8 +158,24 @@ class TestPromptRendering:
     def test_p3_removes_only_the_source_field(self, small_dataset):
         case = small_dataset.cases[0]
         p3 = render(case, small_dataset, variant="P3", warn_unverified=False)
-        assert "Source:" not in p3.text
-        assert "Mean Global prediction:" in p3.text
+        assert not _has_section(p3.text, "Source:")
+        assert _has_section(p3.text, "Mean Global prediction:")
+
+    def test_p1_leaves_the_preamble_referring_to_a_dropped_field(self, small_dataset):
+        """A confound P1 and P3 inherit from the real prompt.
+
+        The reference preamble says "You are given the dataset-wide average
+        prediction in 'Mean Global prediction:'". P1 drops that field but, by
+        design, does not touch the preamble -- so the prompt still promises a
+        section that is gone. Amending the preamble instead would change two
+        things at once, which is worse for an arm meant to isolate one. The
+        confound is therefore recorded, not silently fixed, and this test pins
+        it so it cannot be mistaken for an accident later.
+        """
+        case = small_dataset.cases[0]
+        p1 = render(case, small_dataset, variant="P1", warn_unverified=False)
+        assert "Mean Global prediction:" in p1.text          # in the preamble
+        assert not _has_section(p1.text, "Mean Global prediction:")  # not as a field
 
     def test_p2_permutes_but_preserves_the_baseline_gene_set(self, small_dataset):
         case = small_dataset.cases[0]
