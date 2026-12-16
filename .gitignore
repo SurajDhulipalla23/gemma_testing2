@@ -19,7 +19,10 @@ htmlcov/
 artifacts/**
 !artifacts/**/.gitkeep
 
-# Real datasets are never committed.
+# Real datasets are never committed. data/ holds downloaded releases and the
+# released CellGemma decoders: gigabytes of third-party data that the README
+# tells you how to re-fetch, so it never belongs in the history.
+data/
 *.h5ad
 *.npz
 !tests/**/*.npz

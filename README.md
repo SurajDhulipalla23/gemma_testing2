@@ -93,6 +93,19 @@ B=https://ftp.ncbi.nlm.nih.gov/geo/series/GSE133nnn/GSE133344/suppl
 for f in filtered_genes.tsv.gz filtered_barcodes.tsv.gz filtered_matrix.mtx.gz filtered_cell_identities.csv.gz; do curl -O "$B/GSE133344_$f"; done
 ```
 
+And the released decoder for that dataset — 12 KB of weights plus its
+`mean_delta_global.json`, which supplies both the reference gene panel and the
+published mean shift:
+
+```bash
+mkdir -p data/cellgemma/decoders/norman && cd data/cellgemma/decoders/norman
+B=https://huggingface.co/google/cellgemma-e4b/resolve/main/decoders/norman
+for f in config.json model.safetensors mean_delta_global.json; do curl -LO "$B/$f"; done
+```
+
+`data/` is gitignored: it holds gigabytes of third-party data that this section
+tells you how to re-fetch, so it never belongs in the history.
+
 ```bash
 python scripts/build_dataset.py norman --input data/norman
 ```
@@ -136,7 +149,7 @@ sets out to price.
 Build with the card's own preprocessing and the released decoder:
 
 ```bash
-python scripts/build_dataset.py norman --input data/norman --decoder-dir decoders/norman
+python scripts/build_dataset.py norman --input data/norman --decoder-dir data/cellgemma/decoders/norman
 ```
 
 **The pipeline reproduces the published baseline.** On 131 held-out doubles
