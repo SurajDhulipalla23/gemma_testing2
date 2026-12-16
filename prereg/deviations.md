@@ -429,6 +429,102 @@ unresolved pooling question above.
 
 ## Template for new entries
 
+
+## 2026-12-16 -- Three reference-prompt errors found while wiring the LM
+
+Found by transcribing the card's `build_prompt` and inference block against our
+renderer, before any generation was run. All three were in the harness, not the
+spec, and none would have surfaced as a failure: each produces a well-formed
+prompt and a scoreable number.
+
+**1. The Mean Global field was the wrong kind of object.** We rendered
+`case.mean_shift.tokens`, a *signed* `+GENE`/`-GENE` residual ranking. The card
+renders `top_genes(max(0, control + mean_delta))`: the genes of the mean-shifted
+baseline **profile**, ranked by expression, highest first, zeros dropped, and
+**unsigned**. Only the model's output carries signs. So we were handing the
+model a differential list where it expects an expression list.
+
+**2. The prompt never ended with `Target: `.** The card ends the prompt with
+that cue after a single newline and the model continues from it. Without it,
+nothing cues the list.
+
+**3. The perturbation field used a bare description.** We wrote
+`"CRISPRa activation of A and B (double)"`. The card requires the gene's
+knowledge-graph sentence from `kg_sentences.json` "rather than the bare gene
+symbol", with each gene of a combination written in full. The released entries
+are not prose but multi-line blocks of functional relations, used verbatim after
+the field label.
+
+**Deviation:** none -- these are corrections toward the reference, not away from
+it. No generation had been run, so nothing is invalidated retroactively.
+**Reason:** standing rule 4 (match the published metric exactly) extends to the
+input the metric is computed on.
+**Consequence:** had any of the three survived into a D3 run, the arm would have
+measured a model given a different prompt from the published one, and the credit
+fraction would have been attributed to the LM's ability rather than to our
+prompt error. Guarded by tests that assert the field is unsigned and
+expression-ordered, and that the prompt ends with the cue.
+
+## 2026-12-16 -- The CRISPRa field label is undocumented; resolved empirically, not guessed
+
+The card gives exactly one genetic-perturbation label, `Gene knockdown:`, and
+its worked example is a K562 CRISPRi knockdown. **Norman is CRISPR activation.**
+The card lists Norman among the fine-tuning datasets and ships a `norman`
+decoder, so the model has certainly seen CRISPRa data, but it never states the
+label used for it.
+
+**Deviation:** the label is an explicit parameter (`CANDIDATE_FIELDS`) rather
+than a single silent choice. `Gene knockdown:` is the default because it is the
+only label the card documents.
+**Reason:** three readings are consistent with the card -- activation shares the
+knockdown label, it has an undocumented label of its own, or the distinction is
+carried only by the choice of decoder. Picking one in silence would bury a
+prompt-format confound inside every arm, which is exactly what the P-family is
+meant to expose.
+**Consequence:** the choice must be resolved by generating under each label and
+comparing against held-out truth before D3 is interpreted. Until then every
+generation carries its label in the run report, and a reported LM credit
+fraction is conditional on it.
+
+## 2026-12-16 -- Four Norman genes absent from the released kg sentences; three recovered by documented rename
+
+**Deviation:** `LEGACY_SYMBOL_ALIASES` maps `ELMSAN1 -> MIDEAS`,
+`KIAA1804 -> MAP3K21`, `C3orf72 -> FOXL2NB`. `C19orf26` is *not* mapped: it
+corresponds to the pseudogene `ZNF849P`, which the release does not carry, so
+its 2 cases are dropped. 234 of 236 cases survive; 130 of 131 held out.
+**Reason:** the 2019 Norman release predates HGNC renames, and
+`kg_sentences.json` is keyed by the current symbol. Without the map these look
+like missing data. The alias applies only when the original is absent **and**
+the target present, so it can never redirect a gene the release already knows.
+An absent gene raises rather than falling back to the bare symbol, because
+substituting a symbol for a sentence changes the model's input invisibly.
+**Consequence:** 2 held-out cases fewer than the nominal 131. Any comparison to
+a published figure computed on all 131 carries that difference. Caught a bug in
+the alias table itself on the way: keys were mixed-case while lookups upper-case
+first, so `C3orf72` never matched; now pinned by a test.
+
+## 2026-12-16 -- The LM backend diverged from the card's inference block in five ways
+
+Written before the card was transcribed. `do_sample=False` against the card's
+`True`; no `temperature` at all against `0.7`; `max_new_tokens=512` against
+`8192`; the prompt tokenised raw rather than wrapped in the Gemma turn format
+with `add_special_tokens=False`; and generation stopping only at EOS, not at the
+end-of-turn token.
+
+**Deviation:** the defaults are now the card's. The previous greedy default
+survives as `--greedy` and is recorded as a deviation when used.
+**Reason:** the old docstring argued greedy decoding avoids a variance component
+the Sec. 7.3 plan does not model. That is true and it is still the wrong call:
+it measures a different system from the one whose number is published. The
+variance belongs in the statistical plan, not removed from the system. Separately,
+512 tokens truncated any longer list and then scored it as complete, and a raw
+tokenisation emits two `<bos>` tokens.
+**Consequence:** generation is now a variance source that the nested bootstrap
+must account for alongside training-seed variance. Seeds are recorded per run.
+Measured prompt length is 4,491-5,486 tokens (median 4,896) on held-out cases,
+inside the 8,192 the prompt may occupy when `max_new_tokens=8192` in a 16,384
+context, so the two settings are jointly feasible.
+
 ```
 ## YYYY-MM-DD — <one-line summary>
 
