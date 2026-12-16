@@ -100,7 +100,17 @@ def main() -> int:
           f"| dtype={next(backend.model.parameters()).dtype}")
     print(f"  sampling: do_sample={not args.greedy} temperature={args.temperature} "
           f"max_new_tokens={args.max_new_tokens} seed={args.seed}")
-    print(f"  stop ids: {backend.eos_token_ids}\n")
+    # The card's snippet sets only temperature and max_new_tokens; top_k and
+    # top_p come from the SHIPPED generation_config.json and apply regardless.
+    # Leaving them at the shipped values is what matches the reference, so they
+    # are recorded rather than overridden.
+    gc = backend.model.generation_config
+    effective = {"do_sample": not args.greedy, "temperature": args.temperature,
+                 "top_k": gc.top_k, "top_p": gc.top_p,
+                 "max_new_tokens": args.max_new_tokens, "seed": args.seed}
+    print(f"  shipped  : top_k={gc.top_k} top_p={gc.top_p} "
+          f"(from generation_config.json, not overridden)")
+    print(f"  stop ids : {backend.eos_token_ids}\n")
 
     cache = GenerationCache(args.cache)
     cached = CachingBackend(backend=backend, cache=cache)
@@ -167,8 +177,7 @@ def main() -> int:
         "dataset_notes": dataset.notes,
         "split": args.split,
         "perturbation_field": args.field,
-        "sampling": {"do_sample": not args.greedy, "temperature": args.temperature,
-                     "max_new_tokens": args.max_new_tokens, "seed": args.seed},
+        "sampling": effective,
         "n_params": int(n_params),
         "load_seconds": round(load_s, 1),
         "cases": rows,
