@@ -186,3 +186,55 @@ class TestReferenceInferenceDefaults:
         assert wrapped.startswith("<bos>")
         # The model turn is opened and left open for the continuation.
         assert wrapped.rstrip().endswith("<|turn>model")
+
+
+class TestStaleGenerationGuard:
+    """A cache hit from a different decoding setup must not be served.
+
+    The prompt hash covers the prompt only. A run capped at 256 new tokens and
+    one capped at 8192 share it, so without this guard the truncated list is
+    returned to the longer run and scored as though complete.
+    """
+
+    def _gen(self, revision):
+        from cgablate.types import GeneRanking, Generation
+
+        return Generation(
+            case_id="c1", prompt_hash="h1",
+            ranking=GeneRanking(genes=("A",), signs=(1,)),
+            raw_text="+A", model_revision=revision, variant="reference",
+        )
+
+    def _backend(self, revision):
+        class Stub:
+            model_revision = revision
+
+            def generate(self, prompt):
+                raise AssertionError("should not regenerate in this test")
+
+        return Stub()
+
+    def test_hit_from_another_setup_raises(self, tmp_path):
+        from cgablate.pipeline.cache import GenerationCache
+        from cgablate.pipeline.lm import CachingBackend, StaleGeneration
+        from cgablate.types import Prompt
+
+        cache = GenerationCache(tmp_path / "c.jsonl")
+        cache.put(self._gen("m@main#gen=aaaaaaaaaaaa"))
+        cached = CachingBackend(backend=self._backend("m@main#gen=bbbbbbbbbbbb"),
+                                cache=cache)
+        prompt = Prompt(case_id="c1", text="x", prompt_hash="h1", variant="reference")
+        with pytest.raises(StaleGeneration, match="truncated list"):
+            cached.generate(prompt)
+
+    def test_hit_from_the_same_setup_is_served(self, tmp_path):
+        from cgablate.pipeline.cache import GenerationCache
+        from cgablate.pipeline.lm import CachingBackend
+        from cgablate.types import Prompt
+
+        cache = GenerationCache(tmp_path / "c.jsonl")
+        cache.put(self._gen("m@main#gen=aaaaaaaaaaaa"))
+        cached = CachingBackend(backend=self._backend("m@main#gen=aaaaaaaaaaaa"),
+                                cache=cache)
+        prompt = Prompt(case_id="c1", text="x", prompt_hash="h1", variant="reference")
+        assert cached.generate(prompt).raw_text == "+A"

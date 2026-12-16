@@ -17,6 +17,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Protocol, Sequence
 
+from ..provenance import stable_hash
 from ..types import Generation, GenePanel, Prompt
 from .cache import GenerationCache
 from .parse import ParseReport, parse_ranking
@@ -28,12 +29,22 @@ __all__ = [
     "HuggingFaceBackend",
     "CachingBackend",
     "CacheMiss",
+    "StaleGeneration",
     "generate_all",
 ]
 
 
 class CacheMiss(KeyError):
     """Raised by :class:`ReplayBackend` when a prompt was never generated."""
+
+
+class StaleGeneration(ValueError):
+    """A cache hit was produced by a different model or decoding setup.
+
+    The prompt hash covers the prompt only. Two runs that differ in
+    ``max_new_tokens``, temperature, seed or model revision share it, so without
+    this check the first run's output is silently served to the second.
+    """
 
 
 class LMBackend(Protocol):
@@ -144,7 +155,23 @@ class HuggingFaceBackend:
         )
         self.model.eval()
         resolved = getattr(self.model.config, "_commit_hash", None) or revision or "main"
-        self.model_revision = f"{model_id}@{resolved}"
+
+        # The decoding setup is part of what produced a generation, so it
+        # belongs in the revision string that the cache guards on. Without it a
+        # run capped at 256 new tokens and a run capped at 8192 share a prompt
+        # hash, and the truncated list is served to the longer run as though it
+        # were complete. top_k/top_p come from the shipped generation_config.
+        gcfg = self.model.generation_config
+        self.sampling = {
+            "do_sample": bool(do_sample),
+            "temperature": float(temperature) if do_sample else None,
+            "top_k": getattr(gcfg, "top_k", None) if do_sample else None,
+            "top_p": getattr(gcfg, "top_p", None) if do_sample else None,
+            "max_new_tokens": int(max_new_tokens),
+            "seed": seed,
+        }
+        self.sampling_fingerprint = stable_hash(self.sampling)[:12]
+        self.model_revision = f"{model_id}@{resolved}#gen={self.sampling_fingerprint}"
 
         # Stop on end-of-turn as well as EOS. Without the turn token the model
         # runs to max_new_tokens on every case, which is both slow and scored
@@ -210,9 +237,21 @@ class CachingBackend:
     def model_revision(self) -> str:
         return self.backend.model_revision
 
+    strict_revision: bool = True
+
     def generate(self, prompt: Prompt) -> Generation:
         hit = self.cache.get(prompt.prompt_hash)
         if hit is not None:
+            want = self.backend.model_revision
+            if self.strict_revision and hit.model_revision != want:
+                raise StaleGeneration(
+                    f"cached generation for prompt {prompt.prompt_hash} came from "
+                    f"{hit.model_revision!r} but this backend is {want!r}. The prompt "
+                    "hash does not cover the model or the decoding setup, so serving "
+                    "this hit would score one configuration's output as another's -- "
+                    "a truncated list as a complete one, for instance. Use a separate "
+                    "cache file per configuration."
+                )
             return hit
         gen = self.backend.generate(prompt)
         self.cache.put(gen)
