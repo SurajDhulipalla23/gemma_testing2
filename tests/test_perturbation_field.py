@@ -148,3 +148,41 @@ class TestLoading:
         assert coverage(["AHR", "FEV"], KG) == 1.0
         assert coverage(["AHR", "NOPE"], KG) == 0.5
         assert coverage([], KG) == 0.0
+
+
+class TestReferenceInferenceDefaults:
+    """The backend's defaults ARE the experiment (standing rule 4).
+
+    These need no weights: they read the signature. The backend once defaulted
+    to greedy decoding with 512 new tokens, which measures a different system
+    from the one whose number is published, so a silent regression here would
+    not show up as a failure anywhere else.
+    """
+
+    def _defaults(self):
+        import inspect
+
+        from cgablate.pipeline.lm import HuggingFaceBackend
+
+        return {
+            name: p.default
+            for name, p in inspect.signature(HuggingFaceBackend.__init__).parameters.items()
+            if p.default is not inspect.Parameter.empty
+        }
+
+    def test_defaults_match_the_card(self):
+        from cgablate.pipeline.prompt import REFERENCE_SAMPLING
+
+        d = self._defaults()
+        assert d["do_sample"] is REFERENCE_SAMPLING["do_sample"] is True
+        assert d["temperature"] == REFERENCE_SAMPLING["temperature"] == 0.7
+        assert d["max_new_tokens"] == REFERENCE_SAMPLING["max_new_tokens"] == 8192
+
+    def test_turn_format_supplies_bos_exactly_once(self):
+        from cgablate.pipeline.prompt import TURN_FORMAT
+
+        wrapped = TURN_FORMAT.format(prompt="X")
+        assert wrapped.count("<bos>") == 1
+        assert wrapped.startswith("<bos>")
+        # The model turn is opened and left open for the continuation.
+        assert wrapped.rstrip().endswith("<|turn>model")

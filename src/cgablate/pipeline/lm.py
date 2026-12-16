@@ -78,12 +78,26 @@ class SimulatedBackend:
 
 
 class HuggingFaceBackend:
-    """Greedy decoding from a frozen causal LM.
+    """Decoding from the frozen reference LM, under the card's own settings.
 
-    Kept thin on purpose: the decoding settings are part of the experiment and
-    belong in a config, not hard-coded here.  Defaults are greedy because a
-    sampled ranking would add a variance component the Sec. 7.3 statistical
-    plan does not model.
+    **This class used to default to greedy decoding with 512 new tokens.** The
+    reasoning was that sampling adds a variance component Sec. 7.3 does not
+    model -- true, but it makes the arm measure a different system from the one
+    whose number is published, and standing rule 4 says to match the published
+    metric exactly. The card's inference block is ``do_sample=True``,
+    ``temperature=0.7``, ``max_new_tokens=8192``; those are the defaults here
+    now, and the sampling variance is handled where it belongs, by seeding and
+    by treating generation as a variance source rather than by removing it.
+
+    Three further details of the reference setup, each of which silently
+    changes the input or truncates the output if omitted:
+
+    * the prompt is wrapped in the Gemma turn format and tokenised with
+      ``add_special_tokens=False`` -- the wrapper already carries ``<bos>``, so
+      letting the tokenizer add another doubles it;
+    * generation stops at the end-of-turn token as well as EOS;
+    * 512 new tokens cannot hold a list the card lets run to 8192, so the old
+      default truncated every long generation and scored it as if complete.
     """
 
     def __init__(
@@ -91,10 +105,13 @@ class HuggingFaceBackend:
         model_id: str = "google/cellgemma-e4b",
         revision: str | None = None,
         panel: GenePanel | None = None,
-        max_new_tokens: int = 512,
+        max_new_tokens: int = 8192,
         dtype: str = "bfloat16",
         device: str = "auto",
-        do_sample: bool = False,
+        do_sample: bool = True,
+        temperature: float = 0.7,
+        seed: int | None = None,
+        turn_format: str | None = None,
         max_list_length: int | None = None,
     ) -> None:
         try:
@@ -108,10 +125,15 @@ class HuggingFaceBackend:
 
         import torch
 
+        from .prompt import TURN_FORMAT
+
         self.model_id = model_id
         self.panel = panel
         self.max_new_tokens = max_new_tokens
         self.do_sample = do_sample
+        self.temperature = temperature
+        self.seed = seed
+        self.turn_format = TURN_FORMAT if turn_format is None else turn_format
         self.max_list_length = max_list_length
         self.tokenizer = AutoTokenizer.from_pretrained(model_id, revision=revision)
         self.model = AutoModelForCausalLM.from_pretrained(
@@ -124,16 +146,41 @@ class HuggingFaceBackend:
         resolved = getattr(self.model.config, "_commit_hash", None) or revision or "main"
         self.model_revision = f"{model_id}@{resolved}"
 
+        # Stop on end-of-turn as well as EOS. Without the turn token the model
+        # runs to max_new_tokens on every case, which is both slow and scored
+        # as a truncated list.
+        eos = [i for i in [self.tokenizer.eos_token_id] if i is not None]
+        eot = self.tokenizer.convert_tokens_to_ids("<turn|>")
+        if eot is not None and eot >= 0 and eot != self.tokenizer.unk_token_id:
+            eos.append(eot)
+        self.eos_token_ids = eos
+        self.pad_token_id = (
+            self.tokenizer.pad_token_id
+            if self.tokenizer.pad_token_id is not None
+            else self.tokenizer.eos_token_id
+        )
+
     def generate(self, prompt: Prompt) -> Generation:  # pragma: no cover - needs weights
         import torch
 
-        inputs = self.tokenizer(prompt.text, return_tensors="pt").to(self.model.device)
+        # The turn wrapper supplies <bos>, so the tokenizer must not add another.
+        text = self.turn_format.format(prompt=prompt.text)
+        inputs = self.tokenizer(
+            text, return_tensors="pt", add_special_tokens=False
+        ).to(self.model.device)
+        if self.seed is not None:
+            torch.manual_seed(self.seed)
+        kwargs = {}
+        if self.do_sample:
+            kwargs["temperature"] = self.temperature
         with torch.inference_mode():
             out = self.model.generate(
                 **inputs,
                 max_new_tokens=self.max_new_tokens,
                 do_sample=self.do_sample,
-                pad_token_id=self.tokenizer.eos_token_id,
+                eos_token_id=self.eos_token_ids or None,
+                pad_token_id=self.pad_token_id,
+                **kwargs,
             )
         completion = self.tokenizer.decode(
             out[0, inputs["input_ids"].shape[1]:], skip_special_tokens=True
