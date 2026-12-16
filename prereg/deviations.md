@@ -92,6 +92,105 @@ architecture and re-run. Until then, every artifact carries
 `metric_definition_id` and the config hash so unmigrated results are
 identifiable.
 
+## 2026-12-15 — Norman gene-panel selection rewritten after it failed on real data
+
+**Spec:** Sec. 13 requires the dataset preprocessing to match the model card's
+own gene filtering, and names a metric mismatch the project's most dangerous
+silent failure.
+
+**Deviation:** The adapter's first `highly_variable` rule -- a raw
+variance-to-mean ratio on control cells -- was replaced by dispersion z-scored
+within expression bins, plus a new `min_detection_rate` floor (default 0.05).
+The raw ratio is kept as an explicitly named `dispersion_ratio` option.
+
+**Reason:** Measured on the real release (9,702 control cells, 19,791 eligible
+genes), the raw ratio selected a 2,000-gene panel with **median detection rate
+0.001** -- genes seen in about 0.1% of control cells. For a rare gene the ratio
+is inflated by a handful of large values, so it outranks every genuinely
+expressed gene. For comparison on the same cells: `top_expressed` gives median
+detection 0.800, binned dispersion with the floor gives 0.296. A Pearson
+computed over the original panel would have been measuring sampling noise, and
+would have looked like a real number. The fixtures could not have caught this:
+the pathology needs a realistic abundance distribution.
+
+**Consequence:** Any result produced by the adapter before this change is void.
+The panel is still not verified against the model card -- `min_detection_rate`
+and the binning are conventional choices, both hashed into the preprocessing
+fingerprint, and `verified_against_model_card` remains False.
+
+---
+
+## 2026-12-15 — Dataset `notes` were lost by the interchange format
+
+**Spec:** Sec. 11 requires provenance to travel with every artifact.
+
+**Deviation:** `save_npz`/`load_npz` now round-trip `Dataset.notes`.
+
+**Reason:** `notes` carries the preprocessing id, the split, and the
+`verified_against_model_card` flag. It was written but never read back, so a
+dataset loaded from disk presented itself as having no provenance at all -- an
+unverified dataset silently losing the fact that it is unverified.
+
+**Consequence:** Datasets built before this change must be rebuilt to carry
+their provenance. There is a regression test.
+
+---
+
+## 2026-12-15 — `characterize_decoder.py` no longer fabricates a reference decoder
+
+**Spec:** Standing rule 2 -- any retraining arm must match the reference
+training protocol exactly; Sec. 13 -- no silent metric substitution.
+
+**Deviation:** The script built a `SimulatedLM` and fitted a "reference"
+decoder from it on *every* path, including `--dataset norman`. It now does so
+only under `--synthetic`, and reports which decoder it characterised.
+
+**Reason:** Phase 1 runs only D6 and D7, which retrain under the shared protocol
+and never read a reference decoder, so the published floor and ceiling were
+unaffected -- verified by re-running: both are unchanged to four decimals. But
+any REFERENCE arm added to that script later would have silently reported
+simulated numbers against a real dataset.
+
+**Consequence:** On real data the characterised decoder is now reported as a
+protocol-matched refit (`decoder_is_shipped_checkpoint: false`), not as the
+shipped checkpoint. A reference arm on real data fails loudly until the
+checkpoint exists.
+
+---
+
+## 2026-12-15 — First real Phase 1 result (Norman), recorded before any LM arm
+
+**Spec:** Sec. 9 -- establish the decoder floor and ceiling before building
+ablation arms.
+
+**Deviation:** None. Recorded here because it is the first measurement on real
+data and it constrains how later arms may be read.
+
+**Reason/result:** Norman GSE133344, 91,168 cells after QC, 2,000-gene panel,
+131 held-out doubles, 5 seeds, ridge backend, metric id `phase1-draft`:
+
+| arm | what it has | Pearson |
+|-----|-------------|---------|
+| D6 floor | no perturbation-specific signal | 0.5811 [0.5297, 0.6278] |
+| D1 | raw in-prompt mean shift, no decoder | 0.5912 [0.5401, 0.6367] |
+| D7 ceiling | ground-truth DE ranking | 0.8339 [0.8104, 0.8559] |
+
+Paired band (ceiling - floor) = 0.2528 [0.2213, 0.2880]; the gate passes.
+D1 - D6 = 0.0100 [0.0071, 0.0132], placing the raw mean shift 4.0% up the band.
+
+**Consequence:** On this dataset, under this metric definition and this
+preprocessing, a predictor with **no perturbation-specific information scores
+about 0.58**, and only 0.25 of correlation separates that from a perfect DE
+ranking. Any headline Pearson near 0.6 on Norman is therefore consistent with
+zero perturbation-specific signal, which is what makes the credit fraction --
+not the gap over baseline -- the quantity worth reporting. These are *this*
+ridge decoder's numbers under an unverified metric and unverified
+preprocessing; they are not CellGemma's and are not comparable to the model
+card. D2 and D3 cannot be computed at all until the shipped decoder and cached
+generations exist, and D2 correctly refuses rather than substituting a stand-in.
+
+---
+
 ---
 
 ## Template for new entries

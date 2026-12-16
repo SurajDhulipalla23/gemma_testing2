@@ -49,7 +49,12 @@ __all__ = [
     "read_geo_counts",
     "build_norman",
     "SPLIT_STRATEGIES",
+    "GENE_SELECTIONS",
 ]
+
+#: Gene-panel selection methods. "highly_variable" is dispersion z-scored
+#: within expression bins; "dispersion_ratio" is the raw, mean-biased ratio.
+GENE_SELECTIONS = ("highly_variable", "top_expressed", "dispersion_ratio", "all")
 
 #: How the evaluation split is drawn. "seen_2_2" is the model card's
 #: "both genes seen" condition: held-out doubles whose two constituent genes
@@ -78,9 +83,17 @@ class NormanPreprocessing:
     log1p: bool = True
 
     # --- gene selection ---
-    gene_selection: str = "highly_variable"  # highly_variable | top_expressed | all
+    gene_selection: str = "highly_variable"
     n_genes: int = 2000
     min_cells_expressing: int = 10
+    #: Minimum fraction of CONTROL cells in which a gene must be detected.
+    #: Without this floor, variance-based selection on log1p data collapses onto
+    #: genes seen in ~0.1% of cells: for a rare gene the variance-to-mean ratio
+    #: is inflated by a handful of large values, so it outranks every genuinely
+    #: expressed gene. Measured on the real release, the unfiltered ratio gave a
+    #: panel with median detection 0.001 -- a metric computed on that panel is
+    #: measuring sampling noise. See prereg/deviations.md.
+    min_detection_rate: float = 0.05
 
     # --- perturbation naming ---
     control_prefix: str = "NegCtrl"
@@ -94,13 +107,15 @@ class NormanPreprocessing:
     verified_against_model_card: bool = False
 
     def __post_init__(self) -> None:
-        if self.gene_selection not in ("highly_variable", "top_expressed", "all"):
+        if self.gene_selection not in GENE_SELECTIONS:
             raise ValueError(
-                f"gene_selection must be highly_variable|top_expressed|all, "
+                f"gene_selection must be one of {GENE_SELECTIONS}, "
                 f"got {self.gene_selection!r}"
             )
         if self.normalize_target_sum <= 0:
             raise ValueError("normalize_target_sum must be positive")
+        if not 0.0 <= self.min_detection_rate < 1.0:
+            raise ValueError("min_detection_rate must be in [0, 1)")
 
     @property
     def fingerprint(self) -> str:
@@ -251,43 +266,196 @@ def read_geo_counts(
     return counts, gene_symbols, guides
 
 
+def _is_sparse(matrix) -> bool:
+    try:
+        from scipy.sparse import issparse
+    except ImportError:
+        return False
+    return bool(issparse(matrix))
+
+
 def _to_dense(matrix) -> np.ndarray:
     return np.asarray(matrix.todense()) if hasattr(matrix, "todense") else np.asarray(matrix)
 
 
-def _row_normalise(counts, target_sum: float, log1p: bool) -> np.ndarray:
-    """CP-target_sum normalisation, then optional log1p."""
-    dense = _to_dense(counts).astype(np.float64)
-    totals = dense.sum(axis=1, keepdims=True)
+# ---------------------------------------------------------------------------
+# Sparse-native column statistics.
+#
+# Real Norman is 111,668 cells x 33,694 genes at ~9.6% density: 4.3 GB as CSR
+# and **30.1 GB dense**. Nothing below may densify the cell-by-gene matrix. Each
+# helper therefore has a sparse path, and the dense path exists only for small
+# in-memory fixtures.
+# ---------------------------------------------------------------------------
+
+
+def _row_normalise(counts, target_sum: float, log1p: bool):
+    """CP-target_sum normalisation then optional ``log1p``, preserving sparsity.
+
+    ``log1p(0) == 0``, so the transform maps structural zeros to zeros and the
+    sparse representation survives it untouched.
+    """
+    if not _is_sparse(counts):
+        dense = _to_dense(counts).astype(np.float64)
+        totals = dense.sum(axis=1, keepdims=True)
+        totals[totals == 0] = 1.0
+        out = dense * (target_sum / totals)
+        return np.log1p(out) if log1p else out
+
+    matrix = counts.tocsr(copy=True).astype(np.float64)
+    totals = np.asarray(matrix.sum(axis=1)).ravel()
     totals[totals == 0] = 1.0
-    out = dense * (target_sum / totals)
+    scale = target_sum / totals
+    # Scale each stored value by its own row's factor, without forming a diagonal.
+    matrix.data *= np.repeat(scale, np.diff(matrix.indptr))
     if log1p:
-        out = np.log1p(out)
+        np.log1p(matrix.data, out=matrix.data)
+    return matrix
+
+
+def _subset_rows(matrix, mask: np.ndarray):
+    return matrix[mask] if _is_sparse(matrix) else matrix[mask]
+
+
+def _col_mean(matrix, n_rows: int) -> np.ndarray:
+    if _is_sparse(matrix):
+        return np.asarray(matrix.sum(axis=0)).ravel() / max(n_rows, 1)
+    return np.asarray(matrix).mean(axis=0)
+
+
+def _col_var(matrix, n_rows: int) -> np.ndarray:
+    """Variance over rows, from sums of squares -- never densifies."""
+    if _is_sparse(matrix):
+        mean = _col_mean(matrix, n_rows)
+        mean_sq = np.asarray(matrix.multiply(matrix).sum(axis=0)).ravel() / max(n_rows, 1)
+        return np.maximum(mean_sq - mean**2, 0.0)
+    return np.asarray(matrix).var(axis=0)
+
+
+def _col_detection(matrix, n_rows: int) -> np.ndarray:
+    """Fraction of rows with a non-zero entry, per column."""
+    if _is_sparse(matrix):
+        csr = matrix.tocsr()
+        cols = csr.indices[csr.data > 0]
+        counts = np.bincount(cols, minlength=csr.shape[1])
+        return counts / max(n_rows, 1)
+    dense = np.asarray(matrix)
+    return (dense > 0).mean(axis=0)
+
+
+def _col_nnz(matrix) -> np.ndarray:
+    """Number of rows with a non-zero entry, per column."""
+    if _is_sparse(matrix):
+        csr = matrix.tocsr()
+        return np.bincount(csr.indices[csr.data > 0], minlength=csr.shape[1])
+    return (np.asarray(matrix) > 0).sum(axis=0)
+
+
+def _row_totals(matrix) -> np.ndarray:
+    if _is_sparse(matrix):
+        return np.asarray(matrix.sum(axis=1)).ravel()
+    return np.asarray(matrix).sum(axis=1)
+
+
+def _group_means(matrix, labels: np.ndarray, groups: Sequence[str]) -> np.ndarray:
+    """Mean row vector per label, as a ``(n_groups, n_genes)`` dense array.
+
+    Computed by multiplying a sparse group-indicator matrix into the data, so
+    the only dense result is the small per-group summary (290 x 33,694 here,
+    about 78 MB) rather than the cell-level matrix.
+    """
+    index = {name: i for i, name in enumerate(groups)}
+    if not _is_sparse(matrix):
+        dense = np.asarray(matrix)
+        out = np.zeros((len(groups), dense.shape[1]), dtype=np.float64)
+        for name, i in index.items():
+            rows = dense[labels == name]
+            if rows.shape[0]:
+                out[i] = rows.mean(axis=0)
+        return out
+
+    from scipy.sparse import csr_matrix
+
+    rows, cols = [], []
+    for cell, name in enumerate(labels):
+        slot = index.get(name)
+        if slot is not None:
+            rows.append(slot)
+            cols.append(cell)
+    counts = np.bincount(np.asarray(rows, dtype=int), minlength=len(groups))
+    indicator = csr_matrix(
+        (np.ones(len(rows)), (rows, cols)), shape=(len(groups), matrix.shape[0])
+    )
+    sums = np.asarray((indicator @ matrix).todense())
+    return sums / np.maximum(counts, 1)[:, None]
+
+
+def _binned_dispersion_z(
+    mean: np.ndarray, var: np.ndarray, eligible: np.ndarray, n_bins: int = 20
+) -> np.ndarray:
+    """Dispersion, z-scored within expression bins (the standard HVG recipe).
+
+    Comparing a gene's dispersion only against genes of similar abundance is
+    what removes the mean-dependence that makes a raw variance-to-mean ratio
+    rank rare genes first.
+    """
+    with np.errstate(divide="ignore", invalid="ignore"):
+        dispersion = np.divide(var, mean, out=np.zeros_like(var), where=mean > 0)
+    log_mean = np.log1p(mean)
+    if not eligible.any():
+        return np.zeros_like(dispersion)
+    edges = np.quantile(log_mean[eligible], np.linspace(0.0, 1.0, n_bins + 1))
+    bins = np.digitize(log_mean, np.unique(edges))
+    out = np.zeros_like(dispersion)
+    for b in np.unique(bins):
+        mask = (bins == b) & eligible
+        if mask.sum() > 1:
+            mu = dispersion[mask].mean()
+            sd = dispersion[mask].std()
+            out[mask] = (dispersion[mask] - mu) / (sd if sd > 0 else 1.0)
     return out
 
 
 def _select_genes(
-    expression: np.ndarray, prep: NormanPreprocessing, control_mask: np.ndarray
+    prep: NormanPreprocessing,
+    control_mean: np.ndarray,
+    control_var: np.ndarray,
+    control_detection: np.ndarray,
+    detected_cells: np.ndarray,
 ) -> np.ndarray:
-    """Pick the gene panel.  Selection uses CONTROL cells only.
+    """Pick the gene panel from precomputed CONTROL-cell statistics.
 
-    Choosing highly variable genes using perturbed cells would let the
-    perturbation effects decide which genes are scored, which is a subtle form
-    of leakage: the metric's gene set would then depend on the very signal being
-    measured.
+    Selection deliberately uses control cells only. Choosing highly variable
+    genes from perturbed cells would let the perturbation effects decide which
+    genes get scored -- a subtle leak, since the metric's gene set would then
+    depend on the very signal being measured.
+
+    Statistics are passed in rather than recomputed from the matrix: on real
+    Norman that matrix is 4.3 GB sparse, and recomputing per call is both slow
+    and an invitation to densify it by accident.
     """
-    detected = (expression > 0).sum(axis=0)
-    eligible = detected >= prep.min_cells_expressing
-    control = expression[control_mask] if control_mask.any() else expression
+    eligible = (detected_cells >= prep.min_cells_expressing) & (
+        control_detection >= prep.min_detection_rate
+    )
+    if not eligible.any():
+        raise ValueError(
+            f"no gene passes min_cells_expressing={prep.min_cells_expressing} and "
+            f"min_detection_rate={prep.min_detection_rate}; the filters are too "
+            "strict for this input"
+        )
 
     if prep.gene_selection == "all":
         return np.flatnonzero(eligible)
     if prep.gene_selection == "top_expressed":
-        score = control.mean(axis=0)
-    else:  # highly_variable: variance-to-mean on control cells
-        mean = control.mean(axis=0)
-        var = control.var(axis=0)
-        score = np.divide(var, mean, out=np.zeros_like(var), where=mean > 0)
+        score = control_mean
+    elif prep.gene_selection == "dispersion_ratio":
+        # Raw variance-to-mean. Kept available and named honestly, but it is
+        # mean-biased: see NormanPreprocessing.min_detection_rate.
+        score = np.divide(
+            control_var, control_mean, out=np.zeros_like(control_var),
+            where=control_mean > 0,
+        )
+    else:  # highly_variable
+        score = _binned_dispersion_z(control_mean, control_var, eligible)
 
     score = np.where(eligible, score, -np.inf)
     n = min(prep.n_genes, int(eligible.sum()))
@@ -366,38 +534,51 @@ def build_norman(
             "define a log-fold-change without a reference population"
         )
     if prep.min_umi_count > 0:
-        totals = _to_dense(counts).sum(axis=1)
-        keep = totals >= prep.min_umi_count
-        expression, label_arr = expression[keep], label_arr[keep]
+        keep = _row_totals(counts) >= prep.min_umi_count
+        expression = _subset_rows(expression, keep)
+        label_arr = label_arr[keep]
         control_mask = label_arr == "control"
 
-    keep_genes = _select_genes(expression, prep, control_mask)
-    expression = expression[:, keep_genes]
-    panel_genes = tuple(gene_symbols[i] for i in keep_genes)
+    # --- control-cell statistics over the FULL gene set --------------------
+    n_control = int(control_mask.sum())
+    control_expr = _subset_rows(expression, control_mask)
+    baseline_full = _col_mean(control_expr, n_control)
+    detection_full = _col_detection(control_expr, n_control)
+    control_var_full = _col_var(control_expr, n_control)
+    detected_cells = _col_nnz(expression)
 
-    control_expr = expression[control_mask]
-    baseline = control_expr.mean(axis=0)
-    detection = (control_expr > 0).mean(axis=0)
+    keep_genes = _select_genes(
+        prep, baseline_full, control_var_full, detection_full, detected_cells
+    )
+    panel_genes = tuple(gene_symbols[i] for i in keep_genes)
+    baseline = baseline_full[keep_genes]
     panel = GenePanel(
         genes=panel_genes,
         baseline_expression=baseline,
-        detection_rate=np.clip(detection, 1e-6, 1.0),
+        detection_rate=np.clip(detection_full[keep_genes], 1e-6, 1.0),
     )
 
-    # Per-perturbation mean LFC against control.
-    lfc: dict[str, np.ndarray] = {}
-    n_cells: dict[str, int] = {}
-    for label in sorted(set(label_arr) - {"control"}):
-        mask = label_arr == label
-        count = int(mask.sum())
-        if count < prep.min_cells_per_perturbation:
-            continue
-        lfc[label] = expression[mask].mean(axis=0) - baseline
-        n_cells[label] = count
-    if not lfc:
+    # --- per-perturbation mean LFC against control -------------------------
+    # Group means are computed with a sparse indicator product over the full
+    # gene set, then the panel is selected from the small result. Slicing the
+    # cell-level matrix instead would copy gigabytes per perturbation.
+    counts_per_label = {
+        label: int((label_arr == label).sum())
+        for label in sorted(set(label_arr) - {"control"})
+    }
+    groups = [
+        label for label, n in counts_per_label.items()
+        if n >= prep.min_cells_per_perturbation
+    ]
+    if not groups:
         raise ValueError(
             f"no perturbation had at least {prep.min_cells_per_perturbation} cells"
         )
+    means_full = _group_means(expression, label_arr, groups)
+    lfc: dict[str, np.ndarray] = {
+        label: means_full[i, keep_genes] - baseline for i, label in enumerate(groups)
+    }
+    n_cells = {label: counts_per_label[label] for label in groups}
 
     splits = _assign_splits({k: by_label[k] for k in lfc}, split_strategy)
     train_labels = [k for k, v in splits.items() if v == "train"]

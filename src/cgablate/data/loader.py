@@ -144,6 +144,7 @@ def save_npz(path: str | Path, dataset: Dataset) -> Path:
         dataset_name=np.array(dataset.name, dtype=object),
         decoder_name=np.array(dataset.decoder_name, dtype=object),
         assay=np.array(dataset.assay, dtype=object),
+        notes=np.array(dataset.notes, dtype=object),
     )
     return out
 
@@ -188,6 +189,10 @@ def load_npz(path: str | Path) -> Dataset:
             decoder_name=str(z["decoder_name"]),
             assay=str(z["assay"]),
             apparent_gap=REGISTRY[name].apparent_gap if name in REGISTRY else None,
+            # Notes carry the preprocessing provenance, including whether it was
+            # verified against the model card, so they must survive the round
+            # trip -- a dataset that forgets it is unverified is dangerous.
+            notes=str(z["notes"]) if "notes" in z else "",
         )
 
 

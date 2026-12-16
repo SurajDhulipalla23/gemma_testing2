@@ -52,7 +52,9 @@ def parse_args(argv=None):
     p.add_argument("--split", default="seen_2_2",
                    choices=["seen_2_2", "unseen_single", "all_train"])
     p.add_argument("--gene-selection", default="highly_variable",
-                   choices=["highly_variable", "top_expressed", "all"])
+                   choices=["highly_variable", "top_expressed", "dispersion_ratio", "all"])
+    p.add_argument("--min-detection-rate", type=float, default=0.05,
+                   help="minimum fraction of control cells detecting a gene")
     p.add_argument("--n-genes", type=int, default=2000)
     p.add_argument("--target-sum", type=float, default=1e4)
     p.add_argument("--no-log1p", action="store_true")
@@ -78,6 +80,7 @@ def main(argv=None) -> int:
         normalize_target_sum=args.target_sum,
         log1p=not args.no_log1p,
         min_cells_per_perturbation=args.min_cells_per_perturbation,
+        min_detection_rate=args.min_detection_rate,
         source_list_length=args.source_length,
         preprocessing_id=args.preprocessing_id,
         verified_against_model_card=args.mark_verified,

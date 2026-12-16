@@ -113,10 +113,36 @@ only**. Averaging over all of them would place each held-out perturbation's own
 effect inside the baseline it is scored against, inflating D1 and D2 — the
 anchors the whole decomposition rests on. There is a test for exactly this.
 
-The preprocessing defaults (CP10K + log1p, HVG on control cells, singlets with
-good coverage) are *conventional, not verified*. The written file and every
-downstream artifact carry `verified_against_model_card: false` until Phase 0
-confirms them.
+The preprocessing defaults (CP10K + log1p, binned-dispersion HVG on control
+cells, singlets with good coverage) are *conventional, not verified*. The
+written file and every downstream artifact carry
+`verified_against_model_card: false` until Phase 0 confirms them.
+
+Building the real release takes about 20 s and peaks near 16 GB of RAM: the
+matrix is 362M non-zeros, 4.3 GB as CSR and **30 GB dense**, so the adapter is
+sparse throughout and never densifies it.
+
+### What the real data already shows
+
+Phase 1 needs no LM, so it runs today. Norman, 91,168 cells after QC, 2,000-gene
+panel, 131 held-out doubles, 5 seeds, ridge backend, metric id `phase1-draft`:
+
+| arm | what it has | Pearson |
+|-----|-------------|---------|
+| D6 floor | no perturbation-specific signal | 0.5811 [0.5297, 0.6278] |
+| D1 | raw in-prompt mean shift, no decoder | 0.5912 [0.5401, 0.6367] |
+| D7 ceiling | ground-truth DE ranking | 0.8339 [0.8104, 0.8559] |
+
+The paired band is 0.2528 [0.2213, 0.2880] and the gate passes. A predictor with
+**no perturbation-specific information scores about 0.58**, and the raw mean
+shift sits 4.0% up the band. Only 0.25 of correlation separates "knows nothing"
+from "perfect DE ranking" — which is exactly why the credit fraction, not the
+gap over baseline, is the quantity this project reports.
+
+These are *this* ridge decoder's numbers under an unverified metric and
+unverified preprocessing. They are **not CellGemma's** and are not comparable to
+the model card. D2 and D3 need the shipped decoder and cached generations; D2
+refuses to run rather than substitute a stand-in.
 
 ## The four phases
 

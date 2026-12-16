@@ -66,19 +66,30 @@ def main(argv=None) -> int:
     config = DecoderTrainingConfig.from_yaml(args.config)
     spec = PearsonDeltaSpec(definition_id="phase1-draft")
 
-    # A reference decoder to characterise. With real data this must be the
-    # shipped checkpoint; on the fixture it is fitted from the simulated LM.
-    lm = SimulatedLM(dataset, copy_fraction=0.4, edit_fidelity=0.7, seed=5)
-    generations = {c.case_id: lm.generate(c) for c in dataset.cases}
-    train = dataset.split("train")
-    reference = RidgeDecoder.fit(
-        [generations[c.case_id].ranking for c in train],
-        np.stack([c.true_lfc for c in train]),
-        dataset.panel,
-        encoding=config.encoding,
-        alpha=config.alpha,
-        name=f"{dataset.decoder_name}:reference",
-    )
+    # Phase 1 runs only D6 and D7, both of which RETRAIN under the shared
+    # protocol and never read a reference decoder. On the fixture a simulated
+    # stand-in is built anyway, so the arms that do read one can be exercised.
+    #
+    # On real data no stand-in is built. Fitting one from a SimulatedLM here
+    # would mean a REFERENCE arm added to this script later silently reported
+    # simulated numbers against a real dataset -- exactly the silent metric
+    # substitution spec.md Sec. 13 calls the project's most dangerous failure.
+    # A real reference arm needs the shipped checkpoint; until then it must
+    # fail loudly, which a None reference makes it do.
+    generations = None
+    reference = None
+    if args.synthetic:
+        lm = SimulatedLM(dataset, copy_fraction=0.4, edit_fidelity=0.7, seed=5)
+        generations = {c.case_id: lm.generate(c) for c in dataset.cases}
+        train = dataset.split("train")
+        reference = RidgeDecoder.fit(
+            [generations[c.case_id].ranking for c in train],
+            np.stack([c.true_lfc for c in train]),
+            dataset.panel,
+            encoding=config.encoding,
+            alpha=config.alpha,
+            name=f"{dataset.decoder_name}:reference",
+        )
 
     floor = run_arm(get_arm("D6"), dataset, generations=generations,
                     reference_decoder=reference, training_config=config,
@@ -105,9 +116,17 @@ def main(argv=None) -> int:
         abs(band) > thresholds.degenerate_band_absolute and band_estimate.excludes_zero
     )
 
+    # With no shipped checkpoint, the decoder characterised is the one the
+    # arms actually trained under the shared protocol. Reporting it (rather
+    # than nothing) is what makes the parameter count and encoding in this
+    # record correspond to the floor and ceiling printed beside them.
+    characterised = reference if reference is not None else ceiling.training_records[0].decoder
+    is_shipped = reference is not None
+
     payload = {
         "dataset": dataset.name,
-        "decoder": reference.info.to_dict(),
+        "decoder": characterised.info.to_dict(),
+        "decoder_is_shipped_checkpoint": is_shipped,
         "protocol_fingerprint": protocol,
         "floor": floor.estimate.to_dict(),
         "ceiling": ceiling.estimate.to_dict(),
@@ -121,18 +140,21 @@ def main(argv=None) -> int:
         run_kind="phase1_decoder_characterization",
         config={"args": vars(args), "training": config.to_dict()},
         metric_definition_id=spec.definition_id,
-        decoder_checkpoint_hash=reference.info.checkpoint_hash,
+        decoder_checkpoint_hash=characterised.info.checkpoint_hash,
         seeds={f"seed_{s}": s for s in args.seeds},
     )
     out = write_json(args.out, payload, manifest)
 
-    info = reference.info
+    info = characterised.info
     print(f"\nPhase 1 decoder characterisation -> {out}")
     print(f"  decoder        : {info.name}")
     print(f"  architecture   : {info.architecture}")
     print(f"  parameters     : {info.n_parameters:,}")
     print(f"  input encoding : {info.encoding.scheme} (top_k={info.encoding.top_k})")
     print(f"  output         : {info.output_parameterization}")
+    if not is_shipped:
+        print("  NOTE           : protocol-matched refit, NOT the shipped "
+              "checkpoint;\n                   floor/ceiling describe THIS decoder.")
     print(f"  floor   (D6)   : {floor.estimate}")
     print(f"  ceiling (D7)   : {ceiling.estimate}")
     print(f"  band width     : {band:+.4f}  (paired {band_estimate})")

@@ -236,6 +236,88 @@ class TestBuildNorman:
         np.testing.assert_allclose(back.cases[0].true_lfc, ds.cases[0].true_lfc)
 
 
+class TestSparsePath:
+    """Real Norman is 4.3 GB sparse and 30.1 GB dense, so nothing may densify it.
+
+    The sparse path is therefore the one that runs in production, and it has to
+    agree with the dense path exactly -- otherwise the fixtures validate code
+    that real data never executes.
+    """
+
+    def test_sparse_and_dense_agree_exactly(self):
+        sparse = pytest.importorskip("scipy.sparse")
+        counts, symbols, guides = _synthetic_counts()
+        prep = NormanPreprocessing(gene_selection="all", min_cells_per_perturbation=5)
+
+        dense_ds = build_norman(counts, symbols, guides, prep)
+        sparse_ds = build_norman(sparse.csr_matrix(counts), symbols, guides, prep)
+
+        assert dense_ds.panel.genes == sparse_ds.panel.genes
+        np.testing.assert_allclose(
+            dense_ds.panel.baseline_expression,
+            sparse_ds.panel.baseline_expression, atol=1e-10,
+        )
+        np.testing.assert_allclose(
+            dense_ds.panel.detection_rate, sparse_ds.panel.detection_rate, atol=1e-10
+        )
+        assert [c.perturbation for c in dense_ds.cases] == [
+            c.perturbation for c in sparse_ds.cases
+        ]
+        for a, b in zip(dense_ds.cases, sparse_ds.cases):
+            np.testing.assert_allclose(a.true_lfc, b.true_lfc, atol=1e-10)
+            np.testing.assert_allclose(a.mean_shift_lfc, b.mean_shift_lfc, atol=1e-10)
+
+    def test_gene_selection_agrees_across_paths(self):
+        sparse = pytest.importorskip("scipy.sparse")
+        counts, symbols, guides = _synthetic_counts()
+        prep = NormanPreprocessing(gene_selection="highly_variable", n_genes=20,
+                                   min_cells_per_perturbation=5, min_cells_expressing=1)
+        dense_ds = build_norman(counts, symbols, guides, prep)
+        sparse_ds = build_norman(sparse.csr_matrix(counts), symbols, guides, prep)
+        assert dense_ds.panel.genes == sparse_ds.panel.genes
+
+    def test_log1p_preserves_sparsity(self):
+        # log1p(0) == 0, so the transform must not create stored zeros; if it
+        # did, a 9.6%-dense matrix would silently become fully dense.
+        sparse = pytest.importorskip("scipy.sparse")
+        from cgablate.data.adapters.norman import _row_normalise
+
+        counts, _, _ = _synthetic_counts()
+        matrix = sparse.csr_matrix(counts)
+        out = _row_normalise(matrix, 1e4, True)
+        assert sparse.issparse(out)
+        assert out.nnz == matrix.nnz
+
+    def test_sparse_stats_match_numpy(self):
+        sparse = pytest.importorskip("scipy.sparse")
+        from cgablate.data.adapters.norman import (
+            _col_detection, _col_mean, _col_nnz, _col_var,
+        )
+
+        rng = np.random.default_rng(0)
+        dense = rng.poisson(0.5, size=(50, 12)).astype(float)
+        matrix = sparse.csr_matrix(dense)
+        n = dense.shape[0]
+        np.testing.assert_allclose(_col_mean(matrix, n), dense.mean(axis=0), atol=1e-12)
+        np.testing.assert_allclose(_col_var(matrix, n), dense.var(axis=0), atol=1e-12)
+        np.testing.assert_allclose(
+            _col_detection(matrix, n), (dense > 0).mean(axis=0), atol=1e-12
+        )
+        np.testing.assert_array_equal(_col_nnz(matrix), (dense > 0).sum(axis=0))
+
+    def test_group_means_match_numpy(self):
+        sparse = pytest.importorskip("scipy.sparse")
+        from cgablate.data.adapters.norman import _group_means
+
+        rng = np.random.default_rng(1)
+        dense = rng.normal(size=(30, 8))
+        labels = np.asarray(["a", "b", "c"] * 10, dtype=object)
+        groups = ["a", "b", "c"]
+        got = _group_means(sparse.csr_matrix(dense), labels, groups)
+        for i, g in enumerate(groups):
+            np.testing.assert_allclose(got[i], dense[labels == g].mean(axis=0), atol=1e-12)
+
+
 class TestGeoReader:
     """Reads a miniature but structurally faithful GSE133344 release."""
 
@@ -325,3 +407,90 @@ class TestGeoReader:
         empty.mkdir()
         with pytest.raises(FileNotFoundError, match="GSE133344"):
             read_geo_counts(empty)
+
+
+class TestGeneSelection:
+    """The panel decides which genes the headline metric is computed on.
+
+    A panel of barely-detected genes makes the metric measure sampling noise,
+    so the selection rule is part of the measurement, not a detail.
+    """
+
+    def _stats(self, n=500):
+        rng = np.random.default_rng(0)
+        # Half the genes are well detected, half are rare-but-spiky: exactly the
+        # pattern that fools a raw variance-to-mean ratio.
+        mean = np.concatenate([rng.uniform(0.5, 3.0, n), rng.uniform(1e-4, 1e-3, n)])
+        var = np.concatenate([rng.uniform(0.5, 2.0, n), rng.uniform(0.05, 0.2, n)])
+        detection = np.concatenate([rng.uniform(0.3, 0.9, n), rng.uniform(1e-4, 2e-3, n)])
+        detected_cells = (detection * 10_000).astype(int)
+        return mean, var, detection, detected_cells
+
+    def test_detection_floor_excludes_barely_detected_genes(self):
+        from cgablate.data.adapters.norman import _select_genes
+
+        mean, var, detection, cells = self._stats()
+        prep = NormanPreprocessing(gene_selection="highly_variable", n_genes=200,
+                                   min_detection_rate=0.05)
+        idx = _select_genes(prep, mean, var, detection, cells)
+        assert detection[idx].min() >= 0.05
+
+    def test_raw_ratio_without_a_floor_picks_rare_genes(self):
+        """Documents the bug this floor fixes, so it cannot silently return."""
+        from cgablate.data.adapters.norman import _select_genes
+
+        mean, var, detection, cells = self._stats()
+        unfiltered = NormanPreprocessing(gene_selection="dispersion_ratio",
+                                         n_genes=200, min_detection_rate=0.0,
+                                         min_cells_expressing=0)
+        idx = _select_genes(unfiltered, mean, var, detection, cells)
+        # The rare half wins on raw ratio -- that is the pathology.
+        assert np.median(detection[idx]) < 0.05
+
+        guarded = NormanPreprocessing(gene_selection="dispersion_ratio",
+                                      n_genes=200, min_detection_rate=0.05,
+                                      min_cells_expressing=0)
+        assert detection[_select_genes(guarded, mean, var, detection, cells)].min() >= 0.05
+
+    def test_binned_dispersion_is_not_mean_biased(self):
+        """Within-bin z-scoring must not rank genes by abundance."""
+        from cgablate.data.adapters.norman import _binned_dispersion_z
+
+        rng = np.random.default_rng(1)
+        mean = np.exp(rng.uniform(-6, 2, 4000))
+        # Dispersion independent of mean by construction.
+        var = mean * np.exp(rng.normal(0, 0.5, 4000))
+        elig = np.ones(4000, dtype=bool)
+        z = _binned_dispersion_z(mean, var, elig)
+        top = np.argsort(-z)[:400]
+        # The selected genes should span the abundance range, not cluster at the
+        # bottom of it: compare their median abundance to the global median.
+        assert np.median(mean[top]) > 0.25 * np.median(mean)
+
+    def test_impossible_filters_raise(self):
+        from cgablate.data.adapters.norman import _select_genes
+
+        mean, var, detection, cells = self._stats()
+        prep = NormanPreprocessing(min_detection_rate=0.999)
+        with pytest.raises(ValueError, match="too strict"):
+            _select_genes(prep, mean, var, detection, cells)
+
+    def test_invalid_detection_rate_rejected(self):
+        with pytest.raises(ValueError, match="min_detection_rate"):
+            NormanPreprocessing(min_detection_rate=1.0)
+
+
+class TestProvenanceRoundTrip:
+    def test_notes_survive_the_interchange_format(self, tmp_path):
+        """Notes carry whether the preprocessing was verified; losing them would
+        let an unverified dataset present itself as clean downstream."""
+        from cgablate.data import load_npz, save_npz
+
+        counts, symbols, guides = _synthetic_counts()
+        ds = build_norman(counts, symbols, guides,
+                          NormanPreprocessing(gene_selection="all",
+                                              min_cells_per_perturbation=5))
+        assert "verified_against_model_card=False" in ds.notes
+        path = tmp_path / "norman.npz"
+        save_npz(path, ds)
+        assert load_npz(path).notes == ds.notes
