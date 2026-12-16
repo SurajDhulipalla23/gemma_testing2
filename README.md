@@ -135,6 +135,60 @@ Building the real release takes about 20 s and peaks near 16 GB of RAM: the
 matrix is 362M non-zeros, 4.3 GB as CSR and **30 GB dense**, so the adapter is
 sparse throughout and never densifies it.
 
+## Stage 1: running the reference LM
+
+The 4.5B-effective LM is ~15.6 GB and is not fetched automatically:
+
+```bash
+python -c "from huggingface_hub import snapshot_download as d; d('google/cellgemma-e4b', local_dir='data/cellgemma/model', allow_patterns=['config.json','generation_config.json','tokenizer*.json','model*.safetensors','model.safetensors.index.json','kg_sentences.json'])"
+```
+
+Then generate. The default `--limit` is a smoke test, not a run:
+
+```bash
+python scripts/generate.py --limit 4 --cache artifacts/generations/norman_ref.jsonl
+```
+
+What this reproduces, measured on an M-series Mac (38.6 GB unified memory):
+
+| | |
+|---|---|
+| load | 12.5 s, 7.73B params, `mps:0`, bfloat16 |
+| architecture | `Gemma4ForCausalLM`, 42 layers, vocab 282,240 — matches the card |
+| gene symbols | **single tokens**, so a 1,000-gene list costs ~1,000 tokens |
+| prompt length | 4,491–5,486 tokens (median 4,896) across held-out cases |
+| throughput | ~5.6 new tokens/s |
+
+The prompt is the card's, field for field: the preamble verbatim, the
+perturbation as each gene's knowledge-graph sentence after `Gene knockdown:`,
+`Source:` as the top 1,000 genes of the control profile, `Mean Global
+prediction:` as the top 1,000 of `max(0, control + mean_delta)` **unsigned**,
+and a trailing `Target: ` cue. Sampling is the card's too — `do_sample=True`,
+`temperature=0.7`, `max_new_tokens=8192`, with `top_k=64`/`top_p=0.95` coming
+from the shipped `generation_config.json` rather than from us.
+
+Generations are cached by prompt hash **and** decoding fingerprint. Mixing the
+two is a real hazard rather than a hypothetical: a 256-token smoke run and an
+8,192-token real run share a prompt hash, so without the fingerprint the
+truncated list is served to the long run and scored as complete. A mismatch
+raises `StaleGeneration` rather than being silently resolved.
+
+### What the first real generation looks like
+
+For `AHR+FEV`, capped at 256 tokens, the model emitted 120 genes, **100% of
+them inside the panel**:
+
+```
++FEV -METTL21A +CMPK2 -TEX30 +RSAD2 -MT-ND4L +HBG2 -TBX1 +SH3BGRL3 ...
+```
+
+Two things worth noting, neither of which the card states. `+FEV` comes first:
+one of the two activated genes, predicted up, which is the cheapest available
+check that the prompt is being read as intended. And the list **interleaves**
+up and down genes rather than listing one group then the other, which is what
+the decoder's rank features have to be derived from — rank restarting within
+each sign group, not within the list.
+
 ### What the real data already shows
 
 `google/cellgemma-e4b` is public, so the decoders are too. `decoders/norman/` is
