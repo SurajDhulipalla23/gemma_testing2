@@ -124,6 +124,61 @@ sparse throughout and never densifies it.
 
 ### What the real data already shows
 
+`google/cellgemma-e4b` is public, so the decoders are too. `decoders/norman/` is
+**12,100 bytes: 2,619 learnable parameters**, against the LM's 4.5B effective
+parameters. Its twelve input features are `[is_up, rank, n_up, n_down]` plus a
+task one-hot, plus the gene's baseline expression — **no feature encodes gene
+identity**. Two different genes at the same position in the same-shaped list get
+byte-identical input. All gene-identity information therefore arrives through
+which genes Stage 1 names and in what order, which is exactly what this project
+sets out to price.
+
+Build with the card's own preprocessing and the released decoder:
+
+```bash
+python scripts/build_dataset.py norman --input data/norman --decoder-dir decoders/norman
+```
+
+**The pipeline reproduces the published baseline.** On 131 held-out doubles
+("both genes seen"), the in-prompt mean shift alone scores Pearson Δ **+0.5432**;
+the card reports **0.53 ± 0.05**. That is the first evidence our build and the
+published one measure the same quantity.
+
+The shipped decoder's expressible range, same 131 perturbations, Pearson Δ:
+
+| k | floor (random list) | shuffled | oracle |
+|---|---|---|---|
+| 200 | +0.4353 | +0.4664 | +0.6131 |
+| 1000 | +0.2405 | +0.3785 | +0.6629 |
+| 2000 | +0.1898 | +0.3898 | +0.7144 |
+| 4000 | +0.1418 | +0.3809 | **+0.7450** |
+
+Three things follow:
+
+- **A bad ranking is worse than no ranking.** The random-list floor (+0.142) is
+  far *below* the mean shift alone (+0.543): every named gene gets a residual, so
+  a random list corrupts the baseline rather than leaving it alone. D6 as
+  specified measures corruption, not ignorance — the honest no-information
+  reference here is D1.
+- **Order carries more than membership.** At k=2000, destroying the oracle's
+  ordering costs 0.325 of the 0.525 it gains over the floor.
+- **The published gap is about the whole expressible range.** Mean shift
+  (+0.5432) to oracle (+0.7450) is a band of **0.2018 [0.1696, 0.2371]**; the
+  card's published improvement on this split is 0.74 − 0.53 = **0.21**. So on
+  this split the decoder can express at most ~0.20 of Pearson Δ above the
+  baseline already in its prompt, and no Stage-1 improvement could have produced
+  a larger gap than the one reported.
+
+That last point bears on the central hypothesis but does not settle it: the LM's
+ranking may really be near-oracle here, our oracle may be a weak ceiling, or the
+metric may saturate because the mean shift already supplies most of the LFC.
+Separating those needs D3 — real generations through the real decoder — which
+needs the 4.5B LM. Everything above is under an unverified metric definition and
+an unresolved baseline-pooling question, both recorded in
+[prereg/deviations.md](prereg/deviations.md).
+
+## What the real data already shows
+
 Phase 1 needs no LM, so it runs today. Norman, 91,168 cells after QC, 2,000-gene
 panel, 131 held-out doubles, 5 seeds, ridge backend, metric id `phase1-draft`:
 

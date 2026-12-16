@@ -301,6 +301,124 @@ later be mistaken for a bug.
 
 ---
 
+## 2026-12-16 — CORRECTION: the earlier diagnosis was wrong about the cause
+
+**What the previous entry said.** That the shipped decoder scoring a perfect
+oracle ranking *below* random (-0.22 vs -0.01 at k=10) was caused by our
+preprocessing handing it baseline expression 3.1x too small.
+
+**What it actually was.** Testing the decoder outside the list lengths it
+operates on. Probing the released weights directly: the sign convention is
+correct (`is_up=1` produces a positive delta), but `rank` interacts with
+`n_up`/`n_down`, and within a 25-gene list the predicted delta changes sign by
+about rank 10. The card specifies `max_new_tokens=8192`, so real generations are
+hundreds to thousands of genes long. At k=10-50 the decoder was being asked for
+something it never sees in use, and the negative numbers were an artifact of our
+probe, not of the decoder or of the data.
+
+At realistic lengths it behaves exactly as its structure predicts. Fed a random
+gene list it scores **0.000 on the residual at every k** -- the clean floor a
+decoder with no gene-identity input must have, since a random list tells it
+nothing.
+
+**The preprocessing was also wrong**, and fixing it mattered independently (see
+the next entry); but it was not the cause of this symptom. Recorded as a
+correction rather than an edit, so the mistaken inference stays visible.
+
+---
+
+## 2026-12-16 — Pseudobulk rebuild reproduces the published baseline
+
+**Spec:** Standing rule 4 -- match the published metric exactly. Phase 0.
+
+**Change:** The adapter now follows the card's recipe: sum **raw counts** per
+perturbation, then library-size normalise, then log1p (`aggregation="pseudobulk"`,
+the default). The previous `per_cell_mean` path is kept, named honestly, and
+does not match the card. The gene panel is now the decoder's own gene space,
+taken from the released `mean_delta_global.json` (18,149 genes, of which 17,169
+are present in the GEO release and 980 are absent and reported), and the
+dataset-wide mean shift is the **released** vector rather than one we compute.
+
+**Result -- the pipeline now reproduces the model card's own baseline:**
+
+| quantity | ours | model card |
+|---|---|---|
+| D1, mean shift alone, Pearson on LFC | **+0.5432** | **0.53 ± 0.05** |
+
+That is within a quarter of one standard deviation, computed on 131 held-out
+doubles under the card's "both genes seen" condition. It is the first real
+evidence that our Norman build and the published pipeline measure the same
+thing. `verified_against_model_card` nevertheless stays False: one matching
+number is agreement, not proof, and the remaining baseline-pooling question
+below is unresolved.
+
+**Open:** our control profile is pooled over all 9,702 control cells, while the
+released `controls_sample.json` profiles look like single deeply-sequenced cells
+(31.2% of genes detected, median non-zero 0.536 against our 0.073). Normalising
+to a fixed library size and then taking log1p is not invariant to pooling depth,
+because pooling detects more genes and so splits the same budget more ways. This
+does not affect D1, which uses no baseline expression, but it does affect every
+arm that runs the decoder.
+
+---
+
+## 2026-12-16 — First measurement of the shipped decoder's expressible range
+
+**Spec:** Sec. 1.1 -- the credit decomposition needs a decoder floor and ceiling;
+Sec. 9 Phase 1; Sec. 4 (D8) -- the truncation ladder.
+
+**Method:** The released decoder (2,619 parameters) scored on 131 held-out Norman
+doubles, fed three rankings at each length: the ground-truth residual ranking
+(oracle), the same gene set with its order destroyed (shuffled), and a random
+gene set (floor). Metric is Pearson on the LFC, which is the card's Pearson Δ.
+
+| k | floor (random) | shuffled | oracle |
+|---|---|---|---|
+| 200 | +0.4353 | +0.4664 | +0.6131 |
+| 1000 | +0.2405 | +0.3785 | +0.6629 |
+| 2000 | +0.1898 | +0.3898 | +0.7144 |
+| 4000 | +0.1418 | +0.3809 | **+0.7450** |
+
+Reference points on the same 131 perturbations: D1, the in-prompt mean shift
+alone, is +0.5432; the card reports CellGemma 0.74 ± 0.02 and a mean-shift
+baseline of 0.53 ± 0.05.
+
+**Three findings.**
+
+1. **A bad ranking is worse than no ranking.** The floor (+0.1418 at k=4000) sits
+   far *below* the mean shift alone (+0.5432). Feeding the decoder a random gene
+   list does not leave the baseline untouched -- it actively corrupts it, because
+   every named gene receives a residual. Any "floor" defined as *random input*
+   therefore understates the no-information level, and D6 as specified measures
+   corruption rather than ignorance. The honest no-information reference for this
+   system is D1, not D6.
+
+2. **Order carries more than membership.** At k=2000, destroying the order of the
+   oracle's own gene set costs 0.325 of the 0.525 the oracle gains over the
+   floor; set membership alone retains the rest. On the residual metric the split
+   is sharper: identity-only +0.283 against identity-plus-order +0.681.
+
+3. **The published gap is approximately the whole expressible range.** The band
+   from "mean shift alone" (+0.5432) to "oracle through this decoder" (+0.7450)
+   is **0.2018 [0.1696, 0.2371]** paired. The card's published improvement for
+   this split is 0.74 - 0.53 = **0.21**. The reported gain is therefore close to
+   the entire range the decoder can express, and the published full-system score
+   sits at the top of our oracle band.
+
+**Consequence and caution.** Finding 3 bears directly on the preregistered
+hypothesis, but it does not yet confirm it, and it admits more than one reading:
+the LM's ranking may genuinely be near-oracle on this split; our oracle may be
+weaker than a true ceiling; or the metric may saturate because the mean shift
+already supplies most of the LFC. Distinguishing these needs D3 -- the real
+generations through the real decoder -- which needs the 4.5B LM. What can be
+said now is narrower and still useful: **on this split the decoder can express at
+most about 0.20 of Pearson Δ above the baseline already supplied in its prompt**,
+so no amount of Stage-1 improvement could have produced a larger gap than the one
+reported. All numbers are under an unverified metric definition and the
+unresolved pooling question above.
+
+---
+
 ---
 
 ## Template for new entries

@@ -494,3 +494,126 @@ class TestProvenanceRoundTrip:
         path = tmp_path / "norman.npz"
         save_npz(path, ds)
         assert load_npz(path).notes == ds.notes
+
+
+class TestPseudobulk:
+    """Pseudobulk is the card's recipe and is NOT averaging normalised cells.
+
+    Summing raw counts first weights each cell by its sequencing depth; averaging
+    normalised cells weights every cell equally. Measured against the released
+    k562 controls, getting this backwards made our baseline expression 3.1x too
+    small at the median, which corrupts the shipped decoder's output branch.
+    """
+
+    def test_group_sums_matches_raw_summation(self):
+        sparse = pytest.importorskip("scipy.sparse")
+        from cgablate.data.adapters.norman import group_sums
+
+        rng = np.random.default_rng(0)
+        raw = rng.poisson(2.0, size=(30, 9)).astype(float)
+        labels = np.asarray(["a", "b", "c"] * 10, dtype=object)
+        groups = ["a", "b", "c"]
+        dense_out = group_sums(raw, labels, groups)
+        sparse_out = group_sums(sparse.csr_matrix(raw), labels, groups)
+        for i, g in enumerate(groups):
+            np.testing.assert_allclose(dense_out[i], raw[labels == g].sum(axis=0))
+        np.testing.assert_allclose(dense_out, sparse_out)
+
+    def test_pseudobulk_is_depth_weighted_unlike_per_cell_mean(self):
+        """The defining difference, on a case built to separate them."""
+        from cgablate.data.adapters.norman import group_sums, normalise_profiles
+
+        # One deep cell expressing gene 0, one shallow cell expressing gene 1.
+        raw = np.array([[1000.0, 0.0], [0.0, 10.0]])
+        labels = np.asarray(["a", "a"], dtype=object)
+
+        pseudo = normalise_profiles(group_sums(raw, labels, ["a"]), 1e4, True)[0]
+        # Per-cell: normalise each to the same total, then average -- which
+        # makes the shallow cell count as much as the deep one.
+        per_cell = np.log1p(raw / raw.sum(axis=1, keepdims=True) * 1e4).mean(axis=0)
+
+        # Pseudobulk is dominated by the deep cell; per-cell treats them alike.
+        assert pseudo[0] > pseudo[1]
+        assert np.isclose(per_cell[0], per_cell[1])
+        assert not np.allclose(pseudo, per_cell)
+
+    def test_both_aggregations_build_and_differ(self):
+        counts, symbols, guides = _synthetic_counts()
+        kw = dict(gene_selection="all", min_cells_per_perturbation=5,
+                  min_detection_rate=0.0, min_cells_expressing=0)
+        pseudo = build_norman(counts, symbols, guides,
+                              NormanPreprocessing(aggregation="pseudobulk", **kw))
+        per_cell = build_norman(counts, symbols, guides,
+                                NormanPreprocessing(aggregation="per_cell_mean", **kw))
+        assert pseudo.panel.genes == per_cell.panel.genes
+        assert not np.allclose(pseudo.panel.baseline_expression,
+                               per_cell.panel.baseline_expression)
+        assert "aggregation=pseudobulk" in pseudo.notes
+
+    def test_pseudobulk_baseline_is_larger_than_per_cell_mean(self):
+        """Direction of the bug that was found on real data.
+
+        Averaging log1p over many sparse cells shrinks values toward zero, so
+        the per-cell baseline is systematically smaller. This pins the sign of
+        that effect, which is what made the decoder misbehave.
+        """
+        counts, symbols, guides = _synthetic_counts()
+        kw = dict(gene_selection="all", min_cells_per_perturbation=5,
+                  min_detection_rate=0.0, min_cells_expressing=0)
+        pseudo = build_norman(counts, symbols, guides,
+                              NormanPreprocessing(aggregation="pseudobulk", **kw))
+        per_cell = build_norman(counts, symbols, guides,
+                                NormanPreprocessing(aggregation="per_cell_mean", **kw))
+        assert (np.median(pseudo.panel.baseline_expression)
+                > np.median(per_cell.panel.baseline_expression))
+
+    def test_invalid_aggregation_rejected(self):
+        with pytest.raises(ValueError, match="aggregation must be"):
+            NormanPreprocessing(aggregation="mean_of_means")
+
+
+class TestReferencePanel:
+    def test_reference_genes_select_the_panel(self):
+        counts, symbols, guides = _synthetic_counts()
+        wanted = [symbols[i] for i in (5, 1, 9)]
+        ds = build_norman(counts, symbols, guides,
+                          NormanPreprocessing(min_cells_per_perturbation=5),
+                          reference_genes=wanted)
+        assert set(ds.panel.genes) == set(wanted)
+        assert ds.panel.n_genes == 3
+        assert "panel=reference" in ds.notes
+
+    def test_absent_reference_genes_are_reported_not_imputed(self):
+        counts, symbols, guides = _synthetic_counts()
+        wanted = [symbols[0], "NOT_IN_THIS_RELEASE"]
+        ds = build_norman(counts, symbols, guides,
+                          NormanPreprocessing(min_cells_per_perturbation=5),
+                          reference_genes=wanted)
+        assert ds.panel.n_genes == 1
+        assert "1 reference genes absent" in ds.notes
+
+    def test_all_reference_genes_missing_raises(self):
+        counts, symbols, guides = _synthetic_counts()
+        with pytest.raises(ValueError, match="different annotation"):
+            build_norman(counts, symbols, guides,
+                         NormanPreprocessing(min_cells_per_perturbation=5),
+                         reference_genes=["NOPE1", "NOPE2"])
+
+    def test_released_mean_shift_is_used_verbatim(self):
+        counts, symbols, guides = _synthetic_counts()
+        prep = NormanPreprocessing(gene_selection="all", min_cells_per_perturbation=5,
+                                   min_detection_rate=0.0, min_cells_expressing=0)
+        base = build_norman(counts, symbols, guides, prep)
+        override = np.linspace(-0.5, 0.5, base.panel.n_genes)
+        ds = build_norman(counts, symbols, guides, prep, mean_shift_override=override)
+        np.testing.assert_allclose(ds.cases[0].mean_shift_lfc, override)
+        assert "mean_shift=released" in ds.notes
+        # And it is genuinely different from the train-only mean it replaces.
+        assert not np.allclose(base.cases[0].mean_shift_lfc, override)
+
+    def test_wrong_length_mean_shift_raises(self):
+        counts, symbols, guides = _synthetic_counts()
+        with pytest.raises(ValueError, match="one value per panel gene"):
+            build_norman(counts, symbols, guides,
+                         NormanPreprocessing(min_cells_per_perturbation=5),
+                         mean_shift_override=np.zeros(3))

@@ -50,11 +50,16 @@ __all__ = [
     "build_norman",
     "SPLIT_STRATEGIES",
     "GENE_SELECTIONS",
+    "AGGREGATIONS",
 ]
 
 #: Gene-panel selection methods. "highly_variable" is dispersion z-scored
 #: within expression bins; "dispersion_ratio" is the raw, mean-biased ratio.
 GENE_SELECTIONS = ("highly_variable", "top_expressed", "dispersion_ratio", "all")
+
+#: How cells become one profile per perturbation. See
+#: :attr:`NormanPreprocessing.aggregation`; only "pseudobulk" matches the card.
+AGGREGATIONS = ("pseudobulk", "per_cell_mean")
 
 #: How the evaluation split is drawn. "seen_2_2" is the model card's
 #: "both genes seen" condition: held-out doubles whose two constituent genes
@@ -81,6 +86,18 @@ class NormanPreprocessing:
     # --- normalisation ---
     normalize_target_sum: float = 1e4
     log1p: bool = True
+
+    #: How per-perturbation profiles are formed from cells.
+    #:
+    #: ``pseudobulk`` (the card's own recipe): sum **raw counts** across the
+    #: group, then library-size normalise, then log1p. ``per_cell_mean``:
+    #: normalise and log1p each cell, then average. The two do not commute, and
+    #: the difference is not cosmetic -- measured against the released ``k562``
+    #: control cells, ``per_cell_mean`` produced baseline expression 3.1x too
+    #: small at the median, which corrupts the shipped decoder's
+    #: ``ctrl_safe * (exp(x / ctrl_safe) - 1)`` branch. ``per_cell_mean`` is
+    #: kept only so the two can be compared; it does not match the model card.
+    aggregation: str = "pseudobulk"
 
     # --- gene selection ---
     gene_selection: str = "highly_variable"
@@ -116,6 +133,10 @@ class NormanPreprocessing:
             raise ValueError("normalize_target_sum must be positive")
         if not 0.0 <= self.min_detection_rate < 1.0:
             raise ValueError("min_detection_rate must be in [0, 1)")
+        if self.aggregation not in AGGREGATIONS:
+            raise ValueError(
+                f"aggregation must be one of {AGGREGATIONS}, got {self.aggregation!r}"
+            )
 
     @property
     def fingerprint(self) -> str:
@@ -356,6 +377,52 @@ def _row_totals(matrix) -> np.ndarray:
     return np.asarray(matrix).sum(axis=1)
 
 
+def _group_indicator(labels: np.ndarray, groups: Sequence[str]):
+    """Sparse ``(n_groups, n_cells)`` one-hot over group membership."""
+    from scipy.sparse import csr_matrix
+
+    index = {name: i for i, name in enumerate(groups)}
+    rows, cols = [], []
+    for cell, name in enumerate(labels):
+        slot = index.get(name)
+        if slot is not None:
+            rows.append(slot)
+            cols.append(cell)
+    counts = np.bincount(np.asarray(rows, dtype=int), minlength=len(groups))
+    indicator = csr_matrix(
+        (np.ones(len(rows)), (rows, cols)), shape=(len(groups), len(labels))
+    )
+    return indicator, counts
+
+
+def group_sums(matrix, labels: np.ndarray, groups: Sequence[str]) -> np.ndarray:
+    """Sum **raw counts** per group: the pseudobulk primitive.
+
+    Summing counts and only then normalising is what the model card specifies,
+    and it is not the same as averaging normalised cells. Pseudobulk weights
+    each cell by its depth, so a group's profile is the profile of its pooled
+    library rather than the mean of per-cell compositions.
+    """
+    if not _is_sparse(matrix):
+        dense = np.asarray(matrix)
+        out = np.zeros((len(groups), dense.shape[1]), dtype=np.float64)
+        for i, name in enumerate(groups):
+            rows = dense[labels == name]
+            if rows.shape[0]:
+                out[i] = rows.sum(axis=0)
+        return out
+    indicator, _ = _group_indicator(labels, groups)
+    return np.asarray((indicator @ matrix).todense(), dtype=np.float64)
+
+
+def normalise_profiles(profiles: np.ndarray, target_sum: float, log1p: bool) -> np.ndarray:
+    """Library-size normalise each profile row, then optionally log1p."""
+    totals = profiles.sum(axis=1, keepdims=True)
+    totals[totals == 0] = 1.0
+    out = profiles * (target_sum / totals)
+    return np.log1p(out) if log1p else out
+
+
 def _group_means(matrix, labels: np.ndarray, groups: Sequence[str]) -> np.ndarray:
     """Mean row vector per label, as a ``(n_groups, n_genes)`` dense array.
 
@@ -501,6 +568,8 @@ def build_norman(
     split_strategy: str = "seen_2_2",
     dataset_name: str = "norman",
     cell_context: str = "K562",
+    reference_genes: Sequence[str] | None = None,
+    mean_shift_override: np.ndarray | None = None,
 ) -> Dataset:
     """Convert Norman counts and guide calls into a :class:`Dataset`.
 
@@ -525,7 +594,6 @@ def build_norman(
     for label, genes in zip(labels, parsed):
         by_label[label] = tuple(sorted(genes))
 
-    expression = _row_normalise(counts, prep.normalize_target_sum, prep.log1p)
     label_arr = np.asarray(labels, dtype=object)
     control_mask = label_arr == "control"
     if not control_mask.any():
@@ -535,33 +603,10 @@ def build_norman(
         )
     if prep.min_umi_count > 0:
         keep = _row_totals(counts) >= prep.min_umi_count
-        expression = _subset_rows(expression, keep)
+        counts = _subset_rows(counts, keep)
         label_arr = label_arr[keep]
         control_mask = label_arr == "control"
 
-    # --- control-cell statistics over the FULL gene set --------------------
-    n_control = int(control_mask.sum())
-    control_expr = _subset_rows(expression, control_mask)
-    baseline_full = _col_mean(control_expr, n_control)
-    detection_full = _col_detection(control_expr, n_control)
-    control_var_full = _col_var(control_expr, n_control)
-    detected_cells = _col_nnz(expression)
-
-    keep_genes = _select_genes(
-        prep, baseline_full, control_var_full, detection_full, detected_cells
-    )
-    panel_genes = tuple(gene_symbols[i] for i in keep_genes)
-    baseline = baseline_full[keep_genes]
-    panel = GenePanel(
-        genes=panel_genes,
-        baseline_expression=baseline,
-        detection_rate=np.clip(detection_full[keep_genes], 1e-6, 1.0),
-    )
-
-    # --- per-perturbation mean LFC against control -------------------------
-    # Group means are computed with a sparse indicator product over the full
-    # gene set, then the panel is selected from the small result. Slicing the
-    # cell-level matrix instead would copy gigabytes per perturbation.
     counts_per_label = {
         label: int((label_arr == label).sum())
         for label in sorted(set(label_arr) - {"control"})
@@ -574,9 +619,62 @@ def build_norman(
         raise ValueError(
             f"no perturbation had at least {prep.min_cells_per_perturbation} cells"
         )
-    means_full = _group_means(expression, label_arr, groups)
+
+    # --- control-cell statistics over the FULL gene set --------------------
+    # Detection is a per-cell quantity and has no pseudobulk analogue, so it is
+    # always computed from cells: the panel's detection_rate feeds D5's
+    # expression/detection-matched null, which would be meaningless without it.
+    n_control = int(control_mask.sum())
+    per_cell = _row_normalise(counts, prep.normalize_target_sum, prep.log1p)
+    control_cells = _subset_rows(per_cell, control_mask)
+    per_cell_mean_full = _col_mean(control_cells, n_control)
+    detection_full = _col_detection(control_cells, n_control)
+    control_var_full = _col_var(control_cells, n_control)
+    detected_cells = _col_nnz(per_cell)
+
+    # --- one profile per perturbation, plus one for control ----------------
+    if prep.aggregation == "pseudobulk":
+        # The card's recipe: sum raw counts, then normalise, then log1p.
+        sums = group_sums(counts, label_arr, list(groups) + ["control"])
+        profiles = normalise_profiles(sums, prep.normalize_target_sum, prep.log1p)
+        control_profile_full = profiles[-1]
+        group_profiles_full = profiles[:-1]
+    else:
+        group_profiles_full = _group_means(per_cell, label_arr, groups)
+        control_profile_full = per_cell_mean_full
+
+    # --- gene panel --------------------------------------------------------
+    if reference_genes is not None:
+        # The decoder's own gene space. Using it makes the panel the reference
+        # panel rather than one of our choosing, which is what standing rule 4
+        # requires; genes the release does not contain cannot be scored and are
+        # reported rather than imputed.
+        wanted = [g.upper() for g in reference_genes]
+        position = {g.upper(): i for i, g in enumerate(gene_symbols)}
+        keep_genes = np.array([position[g] for g in wanted if g in position], dtype=int)
+        missing = [g for g in wanted if g not in position]
+        if keep_genes.size == 0:
+            raise ValueError(
+                "none of the reference genes appear in this release; the gene "
+                "symbols are probably from a different annotation"
+            )
+    else:
+        keep_genes = _select_genes(
+            prep, per_cell_mean_full, control_var_full, detection_full, detected_cells
+        )
+        missing = []
+
+    panel_genes = tuple(gene_symbols[i] for i in keep_genes)
+    baseline = control_profile_full[keep_genes]
+    panel = GenePanel(
+        genes=panel_genes,
+        baseline_expression=baseline,
+        detection_rate=np.clip(detection_full[keep_genes], 1e-6, 1.0),
+    )
+
     lfc: dict[str, np.ndarray] = {
-        label: means_full[i, keep_genes] - baseline for i, label in enumerate(groups)
+        label: group_profiles_full[i, keep_genes] - baseline
+        for i, label in enumerate(groups)
     }
     n_cells = {label: counts_per_label[label] for label in groups}
 
@@ -585,8 +683,21 @@ def build_norman(
     if not train_labels:
         raise ValueError(f"split strategy {split_strategy!r} produced no training set")
 
-    # Mean shift from TRAINING perturbations only -- see the docstring.
-    mean_shift_lfc = np.mean(np.stack([lfc[k] for k in train_labels]), axis=0)
+    if mean_shift_override is not None:
+        # The released mean_delta_global for this decoder. Preferred when
+        # available: it is the baseline the published numbers were produced
+        # against, so using it removes one more of our own choices from the
+        # comparison. No leakage question arises -- it does not come from this
+        # split, or from this data at all.
+        mean_shift_lfc = np.asarray(mean_shift_override, dtype=np.float64)
+        if mean_shift_lfc.shape != (panel.n_genes,):
+            raise ValueError(
+                f"mean_shift_override must have one value per panel gene "
+                f"({panel.n_genes}), got {mean_shift_lfc.shape}"
+            )
+    else:
+        # Mean shift from TRAINING perturbations only -- see the docstring.
+        mean_shift_lfc = np.mean(np.stack([lfc[k] for k in train_labels]), axis=0)
     mean_shift = GeneRanking.from_lfc(mean_shift_lfc, panel, k=prep.mean_shift_list_length)
 
     source = tuple(
@@ -627,6 +738,11 @@ def build_norman(
         assay="genetic-crispra",
         notes=(
             f"Norman 2019 GSE133344; preprocessing={prep.preprocessing_id}; "
+            f"aggregation={prep.aggregation}; "
+            f"panel={'reference' if reference_genes is not None else prep.gene_selection}"
+            f"({panel.n_genes} genes"
+            f"{f', {len(missing)} reference genes absent' if missing else ''}); "
+            f"mean_shift={'released' if mean_shift_override is not None else 'train-only'}; "
             f"split={split_strategy}; {len(cases)} perturbations "
             f"({sum(1 for c in cases if c.split == 'test')} held out, "
             f"{n_excluded} excluded); verified_against_model_card="

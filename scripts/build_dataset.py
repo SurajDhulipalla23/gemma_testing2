@@ -55,6 +55,14 @@ def parse_args(argv=None):
                    choices=["highly_variable", "top_expressed", "dispersion_ratio", "all"])
     p.add_argument("--min-detection-rate", type=float, default=0.05,
                    help="minimum fraction of control cells detecting a gene")
+    p.add_argument("--aggregation", default="pseudobulk",
+                   choices=["pseudobulk", "per_cell_mean"],
+                   help="pseudobulk matches the model card; per_cell_mean does not")
+    p.add_argument("--decoder-dir",
+                   help="a downloaded decoders/<dataset>/ directory. Its "
+                        "mean_delta_global.json then supplies BOTH the reference "
+                        "gene panel and the released mean shift, so neither is "
+                        "our own choice (spec.md standing rule 4).")
     p.add_argument("--n-genes", type=int, default=2000)
     p.add_argument("--target-sum", type=float, default=1e4)
     p.add_argument("--no-log1p", action="store_true")
@@ -81,6 +89,7 @@ def main(argv=None) -> int:
         log1p=not args.no_log1p,
         min_cells_per_perturbation=args.min_cells_per_perturbation,
         min_detection_rate=args.min_detection_rate,
+        aggregation=args.aggregation,
         source_list_length=args.source_length,
         preprocessing_id=args.preprocessing_id,
         verified_against_model_card=args.mark_verified,
@@ -90,8 +99,30 @@ def main(argv=None) -> int:
     counts, symbols, guides = read_geo_counts(source, prep)
     print(f"  {counts.shape[0]:,} cells x {len(symbols):,} genes after QC")
 
-    print(f"Building dataset (split={args.split}, genes={args.gene_selection}) ...")
-    dataset = build_norman(counts, symbols, guides, prep, split_strategy=args.split)
+    reference_genes = None
+    mean_shift_override = None
+    if args.decoder_dir:
+        from cgablate.decoder.shipped import ShippedExpressionDecoder
+
+        dec = ShippedExpressionDecoder.load(args.decoder_dir)
+        reference_genes = sorted(dec.mean_delta)
+        print(f"  reference panel from {dec.info.name}: "
+              f"{len(reference_genes):,} genes ({dec.info.n_parameters:,} decoder params)")
+
+    print(f"Building dataset (split={args.split}, aggregation={args.aggregation}, "
+          f"genes={'reference' if reference_genes else args.gene_selection}) ...")
+    dataset = build_norman(counts, symbols, guides, prep, split_strategy=args.split,
+                           reference_genes=reference_genes)
+    if args.decoder_dir:
+        # Re-run with the released mean shift now that the panel is known, so
+        # the vector lines up gene-for-gene with the panel it describes.
+        mean_shift_override = dec.released_mean_shift(dataset.panel)
+        cov = dec.mean_shift_coverage(dataset.panel)
+        print(f"  released mean shift covers {cov:.1%} of the panel")
+        dataset = build_norman(counts, symbols, guides, prep,
+                               split_strategy=args.split,
+                               reference_genes=reference_genes,
+                               mean_shift_override=mean_shift_override)
 
     out = dataset_path(dataset.name, args.out_root)
     save_npz(out, dataset)
