@@ -41,7 +41,7 @@ Specifically still to do, and deliberately not guessed at:
 
 | Gap | Why it is not filled in |
 |---|---|
-| Dataset adapters (Tahoe, Norman, L1000, …) | Must match the model card's own gene filtering and normalisation. `load_dataset` **refuses** rather than improvising — §13 calls a metric mismatch the project's most dangerous silent failure. |
+| Dataset adapters | **Norman 2019 is implemented** (see below). The others must match the model card's own gene filtering and normalisation; `load_dataset` **refuses** rather than improvising — §13 calls a metric mismatch the project's most dangerous silent failure. |
 | Exact Pearson Δ definition | An output of Phase 0, not an input. `PearsonDeltaSpec.verified_against_model_card` is `False` and every call warns until `reproduce_modelcard.py` passes. |
 | Exact prompt template | Must be confirmed against the reference inference code. `PromptTemplate.verified_against_reference` is `False` and rendering warns. |
 | Shipped decoder architecture | An output of Phase 1. The config ships with the exact closed-form ridge backend instead of a guessed MLP; see `prereg/deviations.md`. |
@@ -81,10 +81,48 @@ gets tested.
 python scripts/run_sweep.py --synthetic      # cross-dataset credit table
 ```
 
+## Materialising real data
+
+Norman et al. 2019 (GEO GSE133344, K562 CRISPRa Perturb-seq) has a working
+adapter. Download the "filtered" release — the matrix is ~1.1 GB, so nothing is
+fetched automatically:
+
+```bash
+mkdir -p data/norman && cd data/norman
+B=https://ftp.ncbi.nlm.nih.gov/geo/series/GSE133nnn/GSE133344/suppl
+for f in filtered_genes.tsv.gz filtered_barcodes.tsv.gz filtered_matrix.mtx.gz filtered_cell_identities.csv.gz; do curl -O "$B/GSE133344_$f"; done
+```
+
+```bash
+python scripts/build_dataset.py norman --input data/norman
+```
+
+That writes `artifacts/datasets/norman.npz` plus a manifest recording the
+preprocessing fingerprint. Three things the adapter gets right that are easy to
+get wrong, all verified against the real release:
+
+- The GEO matrix is **genes × cells**, the transpose of the AnnData convention.
+- `barcodes.tsv` carries 223 more rows than `cell_identities.csv`; cells without
+  a guide call are dropped **by barcode**, never aligned by position.
+- Six of the 290 `guide_identity` strings carry a replicate-guide suffix
+  (`HOXC13_NegCtrl0__HOXC13_NegCtrl0_1`). A numeric part is a replicate index,
+  not a gene symbol.
+
+The **mean shift supplied in the prompt is averaged over training perturbations
+only**. Averaging over all of them would place each held-out perturbation's own
+effect inside the baseline it is scored against, inflating D1 and D2 — the
+anchors the whole decomposition rests on. There is a test for exactly this.
+
+The preprocessing defaults (CP10K + log1p, HVG on control cells, singlets with
+good coverage) are *conventional, not verified*. The written file and every
+downstream artifact carry `verified_against_model_card: false` until Phase 0
+confirms them.
+
 ## The four phases
 
 | Script | Phase | Gate |
 |---|---|---|
+| `scripts/build_dataset.py` | 0 — data | Convert a release into the interchange format. Norman implemented. |
 | `scripts/reproduce_modelcard.py` | 0 — reproduction | Reproduce ≥ 2 model-card values on different datasets to tolerance. Exits non-zero otherwise. **Do not build arms on an unverified pipeline.** |
 | `scripts/characterize_decoder.py` | 1 — decoder | Record parameters, architecture, encoding; establish floor and ceiling over ≥ 5 seeds. If the ceiling is not resolvably above the floor, *that is the paper*. |
 | `scripts/run_pilot.py` | 2 — pilot | Full ladder on one dataset; compute copy rate first, since it may reshape the study. Finalise the preregistration. |
@@ -142,6 +180,7 @@ src/cgablate/
   eval/                     metrics, edit scoring, nested bootstrap, cell-eval
   credit/                   floor, ceiling, credit fraction, cross-dataset contrast
   data/                     registry, interchange format, synthetic fixtures
+    adapters/norman.py      Norman 2019 (GSE133344) -> interchange format
   reference/                §8 reference models
   runner.py                 one interpreter for every arm
 configs/decoder_training.yaml   inherited by every [retrain] arm — do not fork

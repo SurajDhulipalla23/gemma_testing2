@@ -125,6 +125,16 @@ prompt brittleness.
 Minimum viable scope: **Tahoe, Norman, L1000** — the two extremes of apparent
 gap plus one middle. TISCH and VCC are added only if Phase 3 lands cleanly.
 
+**Norman (implemented).** GEO GSE133344, K562 CRISPRa, 33,694 genes x 111,668
+cells. The release names 290 distinct guide constructs resolving to 105 single
+genes, 132 double perturbations and 4 pure-control guides. The model card's
+"both genes seen" condition is implemented as `seen_2_2`: singles and controls
+train, and the held-out set is the doubles whose two constituent genes each
+appear as a single — which, on this release, is all 132. Doubles with an unseen
+constituent would be *excluded* rather than assigned to either split, as they
+answer a different question. The dataset-wide mean shift placed in the prompt is
+averaged over **training perturbations only**.
+
 Held-out discipline (§6): CellGemma was fine-tuned on these datasets. Documented
 held-out splits are used where they exist; where they do not, results are
 labelled **in-distribution** and the write-up must not imply generalisation that
