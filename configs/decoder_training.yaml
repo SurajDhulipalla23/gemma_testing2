@@ -1,0 +1,74 @@
+# The reference decoder training protocol.
+#
+# spec.md standing rule 2: any arm that retrains a decoder must match this
+# protocol EXACTLY -- same architecture, initialization, optimizer, schedule,
+# epochs, early-stopping criterion, data split, and preprocessing. A decoder
+# trained differently is a different experiment.
+#
+# DO NOT FORK THIS FILE. Every [retrain] arm (D6, D7, D9, D10) inherits it
+# unchanged. cgablate.decoder.training.assert_shared_protocol() fails a sweep
+# whose arms disagree on this file's hash, so a fork is caught at analysis time.
+#
+# The one permitted per-arm difference is the arm's *input*: which ranked list
+# the decoder is fed, and -- for D9 and D10 only -- the input width that follows
+# from it (D9 discards gene identities; D10 appends a perturbation embedding).
+# Nothing below changes per arm.
+#
+# PHASE 0 / PHASE 1 NOTE: these values are placeholders until the decoder is
+# characterised against the released code. `architecture`, `encoding` and
+# `target` in particular must be replaced with what the shipped decoder actually
+# does, and the change recorded in prereg/deviations.md. Until then, retrain
+# arms measure the floor and ceiling of *this* decoder, not of the shipped one.
+
+protocol_id: reference-v1
+
+# Backend: "ridge" is the closed-form linear decoder (exact fit, no training
+# seed, runs on CPU in seconds). "mlp" is the torch reimplementation and is what
+# Phase 1 should switch to once the shipped architecture is known.
+backend: ridge
+
+# --- architecture (mlp backend) ---
+hidden_sizes: [512]
+activation: relu
+dropout: 0.0
+init_scheme: xavier_uniform
+
+# --- optimisation (mlp backend) ---
+optimizer: adamw
+learning_rate: 0.001
+weight_decay: 0.0001
+batch_size: 32
+epochs: 200
+scheduler: cosine
+warmup_epochs: 5
+
+# --- early stopping ---
+early_stopping_metric: val_mse
+patience: 20
+min_delta: 0.00001
+
+# --- data split ---
+# Decoders are fitted on the training split only; the held-out split is never
+# touched during fitting (spec.md Sec. 6, held-out discipline).
+split_name: train
+val_fraction: 0.2
+
+# --- preprocessing: how a ranked list becomes decoder input ---
+# Phase 1 must determine the shipped encoding from code: one-hot? rank-weighted?
+# truncated at k?
+encoding:
+  scheme: rank_reciprocal   # signed_onehot | rank_weighted | rank_reciprocal
+  top_k: null               # null = use the whole list
+  sign_counts_only: false   # overridden to true for arm D9 only
+  append_sign_counts: false
+  normalize: true
+  decay: 1.0
+
+# What the decoder predicts. "true_lfc" is the full response; "true_residual"
+# is the response with the supplied mean-shift removed. The model card's
+# decoder predicts the full response, so that is the default -- confirm in
+# Phase 0.
+target: true_lfc
+
+# --- ridge backend only ---
+alpha: 1.0

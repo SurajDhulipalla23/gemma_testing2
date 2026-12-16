@@ -1,0 +1,30 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+build/
+dist/
+.venv/
+venv/
+.pytest_cache/
+.coverage
+htmlcov/
+.mypy_cache/
+.ruff_cache/
+
+# Artifacts: cached generations, trained decoders and result tables are
+# reproducible outputs and can be large. The directory structure is kept via
+# .gitkeep so a fresh clone has somewhere to write.
+artifacts/**
+!artifacts/**/.gitkeep
+
+# Real datasets are never committed.
+*.h5ad
+*.npz
+!tests/**/*.npz
+
+# Editors / OS
+.DS_Store
+.idea/
+.vscode/
