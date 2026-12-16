@@ -17,7 +17,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Protocol, Sequence
 
-from ..provenance import stable_hash
+from ..provenance import hash_obj
 from ..types import Generation, GenePanel, Prompt
 from .cache import GenerationCache
 from .parse import ParseReport, parse_ranking
@@ -170,7 +170,7 @@ class HuggingFaceBackend:
             "max_new_tokens": int(max_new_tokens),
             "seed": seed,
         }
-        self.sampling_fingerprint = stable_hash(self.sampling)[:12]
+        self.sampling_fingerprint = hash_obj(self.sampling, 12)
         self.model_revision = f"{model_id}@{resolved}#gen={self.sampling_fingerprint}"
 
         # Stop on end-of-turn as well as EOS. Without the turn token the model
