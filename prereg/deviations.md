@@ -639,7 +639,8 @@ cases scored are exchangeable draws from the split.
 redrawn with `--sample random --seed 0`, which is now the default. The new 20
 span **18 distinct first genes** (against 8) and **28 distinct genes across both
 positions**, with no gene appearing in more than 3 of the 20 pairs. The two
-samples share no cases, so this is a fresh draw rather than a re-score; the
+samples **share 3 of 20 cases** (`AHR+KLF1`, `BAK1+TMSB4X`, `C3orf72+FOXL2`),
+so the redraw is 17 fresh cases rather than a fully disjoint second sample; the
 earlier generations are kept at `artifacts/generations/norman_ref.jsonl` and
 the new ones at `artifacts/generations/norman_rand.jsonl`.
 
@@ -667,8 +668,9 @@ quotable as a 20-case interval. `D3 - D1` is **-0.0516 [-0.1272, +0.0301]** --
 the real generation is not distinguishable from supplying the decoder no
 ranking at all, and its point estimate is on the wrong side of zero. The
 clustered sample gave -0.0608 [-0.1360, +0.0156]; the two agree in sign and
-magnitude, which is what makes the repair reassuring rather than merely
-tidier. The spec's own credit fraction reads **0.570** on exactly the same
+magnitude across samples differing in 17 of 20 cases, which is what makes the
+repair reassuring rather than merely tidier -- though with 3 cases shared the
+two estimates are near-independent, not independent. The spec's own credit fraction reads **0.570** on exactly the same
 generations, because its denominator starts from a corrupted floor rather than
 an uninformed baseline. Both numbers come from one run of one arm on 20 of 130
 cases of one dataset: this is the predicted shape of the preregistered
@@ -686,6 +688,33 @@ hit the 8,192-token cap here).
 **Cost:** 20 fresh generations at a mean of 324.2 s, **median 147.1 s**, 9.9
 new tokens/s, confirming the corrected projection -- a full 130-case pass is
 **~11.7 h**.
+
+## 2026-12-17 -- CORRECTION: the redraw is not disjoint from the first pass
+
+**What was claimed:** commit 7c9d0fd, and the README and deviations entry it
+carried, state that the random redraw "shares NO cases with the first pass".
+
+**What is true:** the two 20-case samples **share 3 cases** -- `AHR+KLF1`,
+`BAK1+TMSB4X` and `C3orf72+FOXL2`. The redraw is 17 fresh cases, not 20.
+
+**How the error happened:** the overlap was checked with a throwaway preview
+script that drew its sample from the **131** test cases *before* the
+`kg_sentences` filter, while `scripts/generate.py` draws from the **130** that
+survive it. Same seed, different population, therefore a different draw -- and
+the preview's "already cached: 0 of 20" described a sample that was never run.
+The real overlap only surfaced when the two caches were merged for the full
+pass and 3 of 20 records deduplicated by prompt hash.
+
+**Consequence:** the agreement between the two passes is across samples
+differing in 17 of 20 cases rather than fully disjoint ones, so the two
+estimates are near-independent rather than independent. The conclusion is
+unchanged and the numbers are unchanged; only the strength of the
+cross-sample argument is slightly weaker than stated.
+
+**Lesson, applied:** a throwaway preview that duplicates production sampling
+logic can silently disagree with it. The overlap figure now comes from the same
+filter-then-sample path the generator uses, and the merge checks every cached
+prompt hash against the current held-out prompts rather than trusting case ids.
 
 ```
 ## YYYY-MM-DD — <one-line summary>

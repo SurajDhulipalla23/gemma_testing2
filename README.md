@@ -173,6 +173,23 @@ two is a real hazard rather than a hypothetical: a 256-token smoke run and an
 truncated list is served to the long run and scored as complete. A mismatch
 raises `StaleGeneration` rather than being silently resolved.
 
+Partial passes accumulate, so they can be merged into the cache a longer pass
+reads:
+
+```bash
+python scripts/merge_generations.py artifacts/generations/norman_full.jsonl \
+    artifacts/generations/norman_rand.jsonl artifacts/generations/norman_ref.jsonl
+```
+
+The merge keys on prompt hash, not case id — a case id survives a change of
+prompt template, preprocessing or perturbation field and a prompt hash does
+not — drops records whose prompt the current build no longer renders, refuses a
+mix of model revisions outright, and **reports the overlap it deduplicated**.
+That last part is not decoration: the overlap between two samples was once
+reported here as zero when it was three, because it had been checked by a
+preview script that sampled from the pre-filter population while the generator
+sampled from the post-filter one.
+
 ### What the first real generation looks like
 
 For `AHR+FEV`, capped at 256 tokens, the model emitted 120 genes, **100% of
@@ -249,11 +266,12 @@ taken with `--limit`, which then meant the split's *alphabetical head*: they
 spanned only 8 distinct first genes, `CBL` alone accounting for 6 — gene
 neighbourhoods, not independent draws, while the bootstrap over perturbations
 assumes exchangeable ones. `--sample random` is now the default. The redraw
-shares no cases with the first pass and spans **18 distinct first genes, 28
-distinct genes across both positions**; it returned `D3 − D1 = −0.0516` against
-the clustered run's `−0.0608`. Agreement in sign and magnitude across two
-disjoint samples is what makes the number worth reporting; a single clustered
-sample would not have been.
+spans **18 distinct first genes, 28 distinct genes across both positions**, and
+shares **3 of its 20 cases** with the first pass (`AHR+KLF1`, `BAK1+TMSB4X`,
+`C3orf72+FOXL2`); it returned `D3 − D1 = −0.0516` against the clustered run's
+`−0.0608`. Agreement in sign and magnitude across two samples that differ in 17
+of 20 cases is what makes the number worth reporting; a single clustered sample
+would not have been. The two estimates are near-independent, not independent.
 
 **Read it with these limits, which are not boilerplate.** One dataset, one
 metric definition, one arm, 20 of 130 cases. Norman is a combinatorial design,
