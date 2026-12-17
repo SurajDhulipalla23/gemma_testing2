@@ -49,6 +49,12 @@ def parse_args() -> argparse.Namespace:
     ap.add_argument("--split", default="test", choices=["train", "test", "all"])
     ap.add_argument("--limit", type=int, default=4,
                     help="cases to generate; the default is a smoke test, not a run")
+    ap.add_argument("--sample", default="random", choices=["random", "head"],
+                    help="how to pick a partial pass. 'head' takes the split in "
+                         "order, which is ALPHABETICAL by perturbation and so "
+                         "clusters cases into a few gene neighbourhoods; 'random' "
+                         "draws without replacement and is the default for that "
+                         "reason")
     ap.add_argument("--field", default=GENETIC_FIELD, choices=list(CANDIDATE_FIELDS),
                     help="perturbation field label (the CRISPRa gap; see "
                          "cgablate.pipeline.perturbation)")
@@ -77,7 +83,22 @@ def main() -> int:
           f"  ({len(dropped)} dropped for absent kg sentences)")
     print(f"field     : {args.field!r}")
 
-    selected = cases[: args.limit] if args.limit else cases
+    # A partial pass must be a sample of the split, not its alphabetical head.
+    # The first 20 Norman cases span only 8 distinct first genes (CBL alone
+    # accounts for 6), so they are gene neighbourhoods rather than independent
+    # draws -- and the bootstrap over perturbations assumes exchangeable draws.
+    if args.limit and args.limit < len(cases):
+        if args.sample == "random":
+            idx = np.random.default_rng(args.seed).choice(
+                len(cases), size=args.limit, replace=False)
+            selected = [cases[i] for i in sorted(idx)]
+        else:
+            selected = cases[: args.limit]
+        n_first = len({c.perturbation.split("+")[0] for c in selected})
+        print(f"sample    : {args.sample}, {len(selected)} cases spanning "
+              f"{n_first} distinct first genes")
+    else:
+        selected = cases
     prompts = [render(c, dataset, warn_unverified=False) for c in selected]
     print(f"generating: {len(prompts)} of {len(cases)}\n")
 
