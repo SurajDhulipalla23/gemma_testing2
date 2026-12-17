@@ -525,6 +525,53 @@ Measured prompt length is 4,491-5,486 tokens (median 4,896) on held-out cases,
 inside the 8,192 the prompt may occupy when `max_new_tokens=8192` in a 16,384
 context, so the two settings are jointly feasible.
 
+
+## 2026-12-16 -- First real generations: the reference setup truncates every case
+
+Measured on an M-series Mac (38.6 GB unified memory, `mps:0`, bfloat16), one
+held-out case (`AHR+FEV`) at the card's own settings.
+
+| | |
+|---|---|
+| time | 975.3 s for 8,192 new tokens (8.4 tok/s) |
+| named genes | 2,446 (+1,493 / -953) |
+| in panel | **100%** |
+| stopped by | the token cap, **not** end-of-turn |
+
+**The model does not finish within `max_new_tokens=8192`.** At ~3.35 tokens per
+named gene, the cap admits roughly 2,450 genes of a list the model is still
+extending. This is the card's own setting, so truncation is part of the
+reference behaviour rather than a deviation of ours -- but it is not neutral.
+
+**Truncation is not composition-neutral.** The sign mix drifts along the list:
+
+| positions | share up-regulated |
+|---|---|
+| 0-200 | 48% |
+| 1,000-1,200 | 71% |
+| 2,200-2,446 | 100% |
+
+The model interleaves up and down genes early, exhausts the down-regulated ones
+it is confident about, and then emits only up-regulated genes. So cutting the
+list at 8,192 tokens removes a tail that is **entirely up-regulated**, which
+changes the `n_up`/`n_down` features the shipped decoder reads -- they are
+global counts over the list, so they are counts over a truncated list.
+
+**Deviation:** none; this is the reference configuration.
+**Consequence:** two things to carry into D3. First, any arm that varies list
+length (D8) is also varying sign composition, so the truncation ladder cannot
+be read as a pure membership/ordering manipulation at lengths near the cap.
+Second, the decoder's `n_up`/`n_down` inputs are properties of where generation
+stopped as much as of what the model believes, which is a side channel the
+Sec. 5 audit should name explicitly.
+
+**Cost, now known rather than guessed:** 975 s/case gives **~35 h** for one
+130-case pass over the held-out split, and ~176 h for the five-arm prompt
+family. D3 is therefore a deliberate, scheduled run on this hardware, not
+something to start incidentally. `--limit` defaults to a smoke test for that
+reason, and generations are cached so a pass can be resumed rather than
+repeated.
+
 ```
 ## YYYY-MM-DD — <one-line summary>
 

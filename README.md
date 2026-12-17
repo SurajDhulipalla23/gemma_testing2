@@ -189,6 +189,29 @@ up and down genes rather than listing one group then the other, which is what
 the decoder's rank features have to be derived from — rank restarting within
 each sign group, not within the list.
 
+At the card's full `max_new_tokens=8192` the same case takes **975 s** and names
+**2,446 genes**, still 100% in-panel — and stops at the token cap rather than at
+end-of-turn. The model does not finish its list within the card's own budget.
+
+That truncation is not composition-neutral. The sign mix drifts along the list:
+
+| positions | share up-regulated |
+|---|---|
+| 0–200 | 48% |
+| 1,000–1,200 | 71% |
+| 2,200–2,446 | **100%** |
+
+The model interleaves while it still has confident down-regulated genes, then
+emits only up-regulated ones. So cutting at 8,192 tokens removes an all-up tail,
+and with it changes the `n_up`/`n_down` counts the shipped decoder reads — those
+are global counts over whatever the list happened to be when generation stopped.
+
+**The cost of a real run, measured rather than guessed:** 975 s/case is ~35 h
+for one pass over the 130 held-out cases, and ~176 h for the five-arm prompt
+family. That is why `--limit` defaults to a smoke test, and why generations are
+cached by prompt hash and decoding fingerprint: a pass is resumable rather than
+repeatable on a whim.
+
 ### What the real data already shows
 
 `google/cellgemma-e4b` is public, so the decoders are too. `decoders/norman/` is
