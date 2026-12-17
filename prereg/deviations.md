@@ -630,6 +630,63 @@ the distribution is bimodal, 6 of 20 running to the 8,192-token cap at ~850 s
 and the rest stopping at end-of-turn in 60-240 s. A full 130-case pass is
 therefore **~12.3 h**, not the ~35 h a single case implied.
 
+## 2026-12-17 -- The 20 cases redrawn at random: the result holds
+
+**Spec:** §0 rule 1, and the bootstrap over perturbations in §6, both assume the
+cases scored are exchangeable draws from the split.
+
+**Deviation repaired:** the previous entry's clustered, alphabetical sample was
+redrawn with `--sample random --seed 0`, which is now the default. The new 20
+span **18 distinct first genes** (against 8) and **28 distinct genes across both
+positions**, with no gene appearing in more than 3 of the 20 pairs. The two
+samples share no cases, so this is a fresh draw rather than a re-score; the
+earlier generations are kept at `artifacts/generations/norman_ref.jsonl` and
+the new ones at `artifacts/generations/norman_rand.jsonl`.
+
+**Result** (all four arms paired on the same 20 cases, 2,000 bootstrap draws
+over perturbations, metric `pearson_delta_lfc`):
+
+```
+arm                           Pearson d (LFC)     residual
+  D1  mean shift only                +0.5328        undef
+  floor  random ranking              +0.2523      +0.0003
+  D3  real generation                +0.4812      +0.2926
+  oracle  true DE ranking            +0.6541      +0.5665
+
+  D3     - D1     : -0.0516 [-0.1272, 0.0301]
+  oracle - D1     : +0.1213 [ 0.0282, 0.2372]
+  D3     - floor  : +0.2289 [ 0.1621, 0.3004]
+  oracle - floor  : +0.4018 [ 0.3330, 0.4773]
+
+  honest  (D3-D1)/(oracle-D1)       : -0.425
+  spec    (D3-floor)/(oracle-floor) : 0.570
+```
+
+**Consequence:** the finding survives the redraw, and the interval is now
+quotable as a 20-case interval. `D3 - D1` is **-0.0516 [-0.1272, +0.0301]** --
+the real generation is not distinguishable from supplying the decoder no
+ranking at all, and its point estimate is on the wrong side of zero. The
+clustered sample gave -0.0608 [-0.1360, +0.0156]; the two agree in sign and
+magnitude, which is what makes the repair reassuring rather than merely
+tidier. The spec's own credit fraction reads **0.570** on exactly the same
+generations, because its denominator starts from a corrupted floor rather than
+an uninformed baseline. Both numbers come from one run of one arm on 20 of 130
+cases of one dataset: this is the predicted shape of the preregistered
+hypothesis, not yet evidence for it.
+
+**Still open after the redraw:** Norman is a combinatorial design, so genes
+recur across pairs (9 of the 28 appear more than once here). The bootstrap
+resamples perturbations as exchangeable units, so the effective n is somewhat
+below 20 and the interval is still mildly optimistic -- that is a property of
+the dataset rather than of the draw, and it cannot be fixed by sampling. Every
+caveat in the previous entry stands unchanged: the pooled control profile, the
+undocumented CRISPRa field label, and the all-up truncation tail (5 of 20 cases
+hit the 8,192-token cap here).
+
+**Cost:** 20 fresh generations at a mean of 324.2 s, **median 147.1 s**, 9.9
+new tokens/s, confirming the corrected projection -- a full 130-case pass is
+**~11.7 h**.
+
 ```
 ## YYYY-MM-DD — <one-line summary>
 
