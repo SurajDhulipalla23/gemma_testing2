@@ -187,6 +187,28 @@ class HuggingFaceBackend:
             else self.tokenizer.eos_token_id
         )
 
+    def release_device_cache(self) -> None:
+        """Return the finished generation's KV-cache blocks to the allocator.
+
+        An 8,192-token generation allocates a large KV cache, and the MPS and
+        CUDA allocators keep freed blocks in their own pool rather than handing
+        them back. Over a long pass the process footprint grows well past the
+        weights: measured at **28 GB against 15.5 GB of bfloat16 weights** on a
+        36 GB machine, by which point macOS is compressing and swapping and a
+        single case takes hours rather than minutes.
+
+        This changes no output. The weights, the sampling settings and the
+        per-case seed are untouched; only the allocator's free pool is drained.
+        It is a no-op on CPU and whenever the device has no such pool.
+        """
+        import torch
+
+        device = str(getattr(self.model, "device", "cpu"))
+        if device.startswith("mps") and hasattr(torch, "mps"):
+            torch.mps.empty_cache()
+        elif device.startswith("cuda") and torch.cuda.is_available():
+            torch.cuda.empty_cache()
+
     def generate(self, prompt: Prompt) -> Generation:  # pragma: no cover - needs weights
         import torch
 
@@ -209,9 +231,13 @@ class HuggingFaceBackend:
                 pad_token_id=self.pad_token_id,
                 **kwargs,
             )
+        n_prompt = inputs["input_ids"].shape[1]
+        n_new = out.shape[1] - n_prompt
         completion = self.tokenizer.decode(
-            out[0, inputs["input_ids"].shape[1]:], skip_special_tokens=True
+            out[0, n_prompt:], skip_special_tokens=True
         )
+        del out, inputs
+        self.release_device_cache()
         ranking, report = parse_ranking(
             completion, panel=self.panel, max_length=self.max_list_length
         )
@@ -222,7 +248,7 @@ class HuggingFaceBackend:
             raw_text=completion,
             model_revision=self.model_revision,
             variant=prompt.variant,
-            truncated=out.shape[1] - inputs["input_ids"].shape[1] >= self.max_new_tokens,
+            truncated=n_new >= self.max_new_tokens,
         )
 
 

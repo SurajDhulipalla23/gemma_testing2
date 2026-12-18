@@ -10,6 +10,7 @@ output, so these are correctness tests, not formatting tests.
 from __future__ import annotations
 
 import json
+import types
 
 import numpy as np
 import pytest
@@ -238,3 +239,55 @@ class TestStaleGenerationGuard:
                                 cache=cache)
         prompt = Prompt(case_id="c1", text="x", prompt_hash="h1", variant="reference")
         assert cached.generate(prompt).raw_text == "+A"
+
+
+class TestDeviceCacheRelease:
+    """A long pass must not grow its footprint past the weights.
+
+    Measured on this project's own run: a 28 GB process footprint against
+    15.5 GB of bfloat16 weights on a 36 GB machine, after which three cases
+    took 7.4 h, 5.6 h and 4.0 h instead of the measured ~11 min mean, while
+    the machine sat on 6.9 GB of swap. The release is dispatched by device so
+    it is a no-op where there is no allocator pool to drain.
+    """
+
+    def _backend(self, device: str):
+        from cgablate.pipeline.lm import HuggingFaceBackend
+
+        backend = object.__new__(HuggingFaceBackend)
+        backend.model = types.SimpleNamespace(device=device)
+        return backend
+
+    def test_mps_releases_the_pool(self, monkeypatch):
+        import torch
+
+        calls = []
+        monkeypatch.setattr(torch, "mps",
+                            types.SimpleNamespace(empty_cache=lambda: calls.append("mps")),
+                            raising=False)
+        self._backend("mps:0").release_device_cache()
+
+        assert calls == ["mps"]
+
+    def test_cpu_is_a_no_op(self, monkeypatch):
+        import torch
+
+        calls = []
+        monkeypatch.setattr(torch, "mps",
+                            types.SimpleNamespace(empty_cache=lambda: calls.append("mps")),
+                            raising=False)
+        self._backend("cpu").release_device_cache()
+
+        assert calls == []
+
+    def test_cuda_releases_the_pool_when_available(self, monkeypatch):
+        import torch
+
+        calls = []
+        monkeypatch.setattr(torch, "cuda",
+                            types.SimpleNamespace(is_available=lambda: True,
+                                                  empty_cache=lambda: calls.append("cuda")),
+                            raising=False)
+        self._backend("cuda:0").release_device_cache()
+
+        assert calls == ["cuda"]
