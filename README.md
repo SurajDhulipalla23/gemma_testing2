@@ -285,18 +285,75 @@ mean shift that was handed to the decoder inside the prompt.
 
 **What it took to get here, and what still limits it.** The pass is 130 of 130
 with **zero empty parses, 100% of named genes in-panel**, list lengths 100–3,222
-and a median of 925 named genes; 48 of the 130 ran to the 8,192-token cap. Three
-caveats are unresolved and all of them bear on the number: the control profile
-pools all 9,702 control cells while the released controls look like single deep
-cells, and normalise-then-log1p does not commute with pooling depth; the CRISPRa
-field label is undocumented and this pass used the card's only documented one;
-and truncation removes an all-up tail, so `n_up`/`n_down` partly encode where
-generation stopped rather than only what the model ranked. It remains one
-dataset, one arm and one metric definition.
+and a median of 925 named genes; 48 of the 130 ran to the 8,192-token cap.
+
+Of the three caveats that stood when this number was first reported, the
+control profile is now checked against the release and runs the *conservative*
+way — see [the control profile, checked against the release](#the-control-profile-checked-against-the-release)
+below. Two remain, and both bear on the number: the CRISPRa field label is
+undocumented and this pass used the card's only documented one; and truncation
+removes an all-up tail, so `n_up`/`n_down` partly encode where generation
+stopped rather than only what the model ranked. It remains one dataset, one arm
+and one metric definition.
 
 Two earlier passes over 20 cases each agree with it and are kept in the log: a
 clustered alphabetical sample (`D3 − D1 = −0.0608`) and a random redraw
 (`−0.0516`), against the full pass's `−0.0737`.
+
+### The control profile, checked against the release
+
+The first of the three standing caveats is now answered. The released
+`controls_sample.json` ships **100 individual K562 control cells**, and each
+carries a `prompt_sentence` that is *that cell's own top-1000 genes ranked by
+its own expression* — verified across all 100 as monotonicity rather than
+elementwise equality, since a median of 120 distinct values per 1,000 genes
+means ties dominate the order. The reference `Source:` field is therefore
+per-cell; ours is one pooled ranking shared by all 130 cases.
+
+```bash
+python scripts/characterize_controls.py
+```
+
+**Order agrees, level does not.** Our pooled top-1000 overlaps a released
+control cell by a median of **0.685**, and released cells overlap *each other*
+by **0.692** — so as a ranking, the pooled source sits inside the release's own
+cell-to-cell spread. The per-gene level is a different story: we detect 76.8% of
+genes at a median nonzero of 0.073, against 32.0% at 0.515 for the median
+released cell, a paired **1.95×** on co-detected genes.
+
+That level is load-bearing, because the decoder's negative branch
+`ctrl_safe * (exp(x / ctrl_safe) - 1)` is bounded below by `−ctrl`: too small a
+ctrl compresses down-regulation predictions only. And **D1 never passes through
+the decoder**, so a scale error moves D3 while leaving D1 fixed — exactly the
+shape that could manufacture the headline result.
+
+```bash
+python scripts/sensitivity_baseline.py
+```
+
+| baseline scale | D1 | floor | D3 | oracle | D3 − D1 | 95% CI |
+|---|---|---|---|---|---|---|
+| 1× (ours) | +0.5425 | +0.2497 | +0.4688 | +0.6756 | −0.0737 | [−0.1052, −0.0376] |
+| 2× | +0.5425 | +0.2421 | +0.4656 | +0.6685 | −0.0769 | [−0.1087, −0.0409] |
+| 4× | +0.5425 | +0.2354 | +0.4614 | +0.6576 | −0.0811 | [−0.1126, −0.0459] |
+| 7× | +0.5425 | +0.2320 | +0.4477 | +0.6360 | −0.0947 | [−0.1259, −0.0614] |
+| 10× | +0.5425 | +0.2310 | +0.4270 | +0.6074 | −0.1155 | [−0.1453, −0.0835] |
+
+**The correction runs the opposite way to the worry.** Raising ctrl toward the
+released single-cell scale makes `D3 − D1` *more* negative, and the interval
+excludes zero at every scale tested. The pooled baseline flatters D3 if it does
+anything, so the headline finding is conservative with respect to this caveat
+rather than produced by it. Every decoder-mediated arm also degrades as ctrl
+grows — the oracle falls from +0.6756 to +0.6074 — which is weak evidence that a
+pooled-scale ctrl is nearer what this decoder was fitted against, consistent
+with the release's own division of labour: a per-cell prompt field, a
+per-dataset decoder fitted against aggregated targets.
+
+**Not resolved:** no pass has used a genuine per-cell `Source:` ranking, which
+needs a fresh ~14 h generation pass because every prompt hash changes with it.
+The overlap figures bound the expected effect — such a pass would differ from
+this one about as much as two released control cells differ from each other —
+without measuring it.
 
 ### What the real data already shows
 

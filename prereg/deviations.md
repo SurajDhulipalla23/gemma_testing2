@@ -765,6 +765,86 @@ sample fixes the sampling objection and nothing else -- it is still one dataset,
 one arm and one metric definition, and the three caveats above are each capable
 of moving the baseline this result is measured against.
 
+## 2026-12-18 -- The control-profile question, resolved against the release (and my mechanism was backwards)
+
+**The open caveat:** our panel's baseline is a pseudobulk profile pooled over
+all 9,702 Norman control cells, while the released `controls_sample.json`
+"looks like single deep cells". Normalise-then-log1p does not commute with
+pooling depth, so the worry was that the baseline every arm is measured against
+is on the wrong scale.
+
+**What the release actually contains** (`scripts/characterize_controls.py`):
+100 individual K562 control cells (CVCL_0004) over 18,238 genes. Each carries a
+`prompt_sentence` of exactly 1,000 genes, and that sentence is **that cell's own
+top-1000 ranked by its own expression** -- verified on all 100 cells as
+monotonicity rather than elementwise equality, because there are a median of
+**120 distinct values per 1,000 genes** and ties dominate the order, so any two
+correct rankings disagree on their arrangement. So the reference `Source:` field
+is per-cell and varies case to case; ours is one pooled ranking shared by all
+130 cases.
+
+**Order agrees; level does not.**
+
+```
+top-1000 overlap, released cell vs released cell : median 0.692 [0.581-0.785]
+top-1000 overlap, OUR pooled list vs a released cell : median 0.685 [0.516-0.749]
+
+profile                           sum   detected   nz median
+  ours (pseudobulk, all control) 2957.6     76.8%      0.0730
+  released, median cell          3999.2     32.0%      0.5147
+  released, mean of 100 cells    3959.8     63.5%      0.1855
+```
+
+Our list sits as close to a released control cell as released cells sit to each
+other, so as a **ranking** the pooled source is inside the release's own spread.
+The per-gene **level** is not: 1.95x on co-detected genes against the median
+released cell. (The 7x that the median-nonzero figures suggest compares medians
+taken over different detection masks and overstates it; 1.95x is the paired
+per-gene figure and is the honest one.)
+
+**Why the level could have mattered, and the test.** The shipped decoder's
+negative branch is `ctrl_safe * (exp(x / ctrl_safe) - 1)`, bounded below by
+`-ctrl`, so a prediction can never drive expression below zero. Too small a
+`ctrl` compresses **down-regulation predictions only**. D1 does not pass through
+the decoder at all -- it is the mean shift broadcast -- so a ctrl scale error
+moves D3, the floor and the oracle while leaving D1 fixed. That is a live
+confound in the headline result, not a hypothetical one.
+`scripts/sensitivity_baseline.py` sweeps the scale over the 130 cached
+generations, changing only the ctrl feature and holding targets, mean shift and
+rankings fixed:
+
+```
+ scale        D1     floor        D3    oracle     D3-D1                 95% CI   honest
+   1.0   +0.5425   +0.2497   +0.4688   +0.6756   -0.0737 [-0.1052, -0.0376]   -0.553
+   2.0   +0.5425   +0.2421   +0.4656   +0.6685   -0.0769 [-0.1087, -0.0409]   -0.610
+   4.0   +0.5425   +0.2354   +0.4614   +0.6576   -0.0811 [-0.1126, -0.0459]   -0.704
+   7.0   +0.5425   +0.2320   +0.4477   +0.6360   -0.0947 [-0.1259, -0.0614]   -1.013
+  10.0   +0.5425   +0.2310   +0.4270   +0.6074   -0.1155 [-0.1453, -0.0835]   -1.779
+```
+
+**Consequence, and a correction to my own reasoning.** I expected a too-small
+baseline to be *penalising* D3 and so to be manufacturing the result. It is the
+other way round: raising ctrl toward the released single-cell scale makes
+`D3 - D1` **more** negative, not less, and the interval excludes zero at every
+scale tested. The pooled baseline flatters D3 if it does anything. The headline
+finding is therefore conservative with respect to this caveat rather than
+produced by it.
+
+A second reading of the same sweep: every decoder-mediated arm degrades as ctrl
+grows -- the oracle falls from +0.6756 to +0.6074 -- which is weak evidence that
+a pooled-scale ctrl is closer to what this decoder was fitted against than a
+single-cell-scale one. That is consistent with the division of labour the
+release implies: the **prompt's** Source field is per-cell, while the decoder is
+a per-dataset MLP fitted against aggregated targets.
+
+**What is NOT resolved.** We have never run a pass with a genuine per-cell
+Source ranking; that needs a new ~14 h generation pass, because the prompt
+changes and every prompt hash with it. The rank-overlap figures say such a pass
+would differ from this one about as much as two released control cells differ
+from each other, which bounds the expected effect without measuring it. The
+undocumented CRISPRa field label and the all-up truncation tail are untouched by
+any of this.
+
 ```
 ## YYYY-MM-DD — <one-line summary>
 
