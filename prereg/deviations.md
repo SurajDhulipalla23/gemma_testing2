@@ -716,6 +716,55 @@ logic can silently disagree with it. The overlap figure now comes from the same
 filter-then-sample path the generator uses, and the merge checks every cached
 prompt hash against the current held-out prompts rather than trusting case ids.
 
+## 2026-12-18 -- D3 on all 130 held-out cases: the generation is reliably worse than no ranking
+
+**Spec:** §1.1 defines the LM credit fraction; §1.2 preregisters that the
+apparent gap over baseline does not track it. §7.3 requires Holm-Bonferroni
+within an arm family.
+
+**Result** (130 of 130 held-out Norman cases, real generations through the
+released decoder, all four arms paired on the same cases, 2,000 bootstrap draws
+over perturbations, metric `pearson_delta_lfc`):
+
+```
+arm                           Pearson d (LFC)     residual
+  D1  mean shift only                +0.5425        undef
+  floor  random ranking              +0.2497      +0.0013
+  D3  real generation                +0.4688      +0.2556
+  oracle  true DE ranking            +0.6756      +0.5804
+
+  D3     - D1     : -0.0737 [-0.1052, -0.0376]
+  oracle - D1     : +0.1331 [+0.1023, +0.1713]
+  D3     - floor  : +0.2191 [+0.1930, +0.2445]
+  oracle - floor  : +0.4259 [+0.3959, +0.4552]
+
+  honest  (D3-D1)/(oracle-D1)       : -0.553
+  spec    (D3-floor)/(oracle-floor) : 0.514
+```
+
+**Consequence:** on 20 cases `D3 - D1` straddled zero; on 130 the interval
+excludes it. The real generation does not merely fail to help the released
+decoder, it **costs** it -0.0737 of Pearson delta against supplying no ranking
+at all. All four comparisons survive Holm correction at family alpha 0.05
+(adjusted p = 0.0020 each).
+
+**Added in this commit, because the spec requires it and the scorer did not do
+it:** `scripts/score_d3.py` now computes a bootstrap p-value per comparison and
+Holm-corrects the family, writing the result into the artifact. It also prints
+that a bootstrap p-value cannot fall below `1/(n_boot+1)`: all four raw values
+sit exactly on that floor at `n_boot=2000`, so the honest reading is "below
+1/2001", not "equal to 0.0005". Reporting a resolution floor as a measured
+figure would overstate the precision of every arm comparison in the project.
+
+**Pass health:** zero empty parses across all 130, 100% of named genes in-panel,
+list lengths 100-3,222, median 925 named; 48 of 130 ran to the 8,192-token cap.
+
+**Still open, unchanged by the larger sample:** the pooled control profile, the
+undocumented CRISPRa field label, and the all-up truncation tail. The larger
+sample fixes the sampling objection and nothing else -- it is still one dataset,
+one arm and one metric definition, and the three caveats above are each capable
+of moving the baseline this result is measured against.
+
 ```
 ## YYYY-MM-DD — <one-line summary>
 

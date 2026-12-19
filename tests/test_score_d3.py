@@ -138,3 +138,36 @@ class TestScriptWiring:
         rc = mod.main(["--cache", str(tmp_path / "missing.jsonl"),
                        "--dataset", str(tmp_path / "nope.npz")])
         assert rc == 1
+
+
+class TestBootstrapPvalueResolution:
+    """A bootstrap p-value cannot go below ``1 / (n_boot + 1)``.
+
+    The full-130 D3 family all came back at 0.0005 with ``n_boot=2000``, which
+    is exactly that floor. The honest reading is "smaller than 1/2001", not
+    "equal to 0.0005" -- reporting the floor as a measured value would overstate
+    the precision of every arm comparison in the project, and these numbers are
+    the ones the write-up quotes.
+    """
+
+    def test_an_unmistakable_effect_bottoms_out_at_the_floor(self):
+        from cgablate.eval.bootstrap import bootstrap_pvalue
+
+        p = bootstrap_pvalue(np.full(130, 1.0), n_boot=2000, seed=0)
+
+        assert p == pytest.approx(1 / 2001)
+
+    def test_the_floor_moves_with_n_boot(self):
+        from cgablate.eval.bootstrap import bootstrap_pvalue
+
+        p = bootstrap_pvalue(np.full(130, 1.0), n_boot=200, seed=0)
+
+        assert p == pytest.approx(1 / 201)
+
+    def test_a_true_null_is_nowhere_near_the_floor(self):
+        from cgablate.eval.bootstrap import bootstrap_pvalue
+
+        rng = np.random.default_rng(0)
+        p = bootstrap_pvalue(rng.normal(0.0, 1.0, size=130), n_boot=2000, seed=0)
+
+        assert p > 0.2

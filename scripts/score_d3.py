@@ -42,6 +42,7 @@ import numpy as np
 from cgablate.data import load_npz
 from cgablate.decoder import ShippedExpressionDecoder
 from cgablate.eval import PearsonDeltaSpec, paired_difference, pearson_delta
+from cgablate.eval.bootstrap import bootstrap_pvalue, holm_correct
 from cgablate.nulls import random_ranking
 from cgablate.pipeline.cache import GenerationCache
 from cgablate.pipeline.perturbation import load_kg_sentences, with_kg_descriptions
@@ -163,6 +164,32 @@ def main(argv=None) -> int:
     print(f"  D3     - floor  : {d3_vs_fl}")
     print(f"  oracle - floor  : {or_vs_fl}")
 
+    # Sec. 0 rule 4 and Sec. 7.3: four comparisons in one arm family is four
+    # chances to find something, so the family is corrected rather than each
+    # interval read on its own. The comparison that carries the hypothesis is
+    # D3 - D1, and it has to survive the correction to be worth reporting.
+    diffs = {
+        "d3_vs_d1": np.asarray(d3["lfc"], dtype=float) - np.asarray(d1["lfc"], dtype=float),
+        "oracle_vs_d1": np.asarray(oracle["lfc"], dtype=float) - np.asarray(d1["lfc"], dtype=float),
+        "d3_vs_floor": np.asarray(d3["lfc"], dtype=float) - np.asarray(floor["lfc"], dtype=float),
+        "oracle_vs_floor": np.asarray(oracle["lfc"], dtype=float) - np.asarray(floor["lfc"], dtype=float),
+    }
+    pvalues = {k: bootstrap_pvalue(v, n_boot=args.n_boot, seed=args.seed)
+               for k, v in diffs.items()}
+    holm = holm_correct(pvalues, family_alpha=0.05)
+    print("\nHolm-Bonferroni within the arm family (4 comparisons, alpha=0.05):")
+    floor_p = 1.0 / (args.n_boot + 1)
+    for key in diffs:
+        h = holm[key]
+        at_floor = h["p_raw"] <= floor_p
+        print(f"  {key:<16s} p={'<' if at_floor else '='}{h['p_raw']:.4f}  "
+              f"adjusted={h['p_adjusted']:.4f}  "
+              f"{'REJECTED' if h['rejected'] else 'not rejected'}")
+    if any(holm[k]["p_raw"] <= floor_p for k in diffs):
+        print(f"  A bootstrap p-value cannot go below 1/(n_boot+1) = {floor_p:.4g}, so a")
+        print(f"  value at that floor means 'smaller than {floor_p:.4g}', not a measured")
+        print("  figure. Raise --n-boot to resolve it further.")
+
     def fraction(num, den):
         return float(num.point / den.point) if den.point else float("nan")
 
@@ -178,6 +205,9 @@ def main(argv=None) -> int:
     if d3_vs_d1.hi < 0:
         print("\n  NOTE: D3 is BELOW D1 -- the real generation scores WORSE than")
         print("        supplying no ranking at all. The ranking is actively costly.")
+        if not holm["d3_vs_d1"]["rejected"]:
+            print("        That difference does NOT survive Holm correction across the")
+            print("        four comparisons, so read it as a point estimate only.")
     elif d3_vs_d1.lo > 0:
         print("\n  D3 beats D1: the generation carries information the mean shift "
               "lacks.")
@@ -194,6 +224,7 @@ def main(argv=None) -> int:
         "model_revisions": sorted(revisions),
         "decoder_checkpoint": decoder.info.checkpoint_hash,
         "metric_definitions": [spec_lfc.definition_id, spec_res.definition_id],
+        "holm_bonferroni": holm,
         "list_length": {"median": int(np.median(lens)), "min": int(lens.min()),
                         "max": int(lens.max())},
         "arms": {
