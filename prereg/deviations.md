@@ -845,6 +845,76 @@ from each other, which bounds the expected effect without measuring it. The
 undocumented CRISPRa field label and the all-up truncation tail are untouched by
 any of this.
 
+## 2026-12-19 -- The field label is the prompt's only bit of direction, and the LM ignores it
+
+**Spec:** Sec. 0 rule 4 requires matching the published metric exactly, which
+means matching the published *input* exactly. Sec. 13 forbids silently
+substituting a different input for the reference one.
+
+**Deviation:** Every generation in this project has described a CRISPR
+**activation** perturbation with the label `Gene knockdown:`.
+
+**Reason:** It is the only genetic field label the model card documents, and the
+card states it for genetic perturbations as a class: "Genetic perturbations:
+`Gene knockdown:` followed by the gene's knowledge-graph sentence". `CRISPRa`
+appears once in the entire card, in the dataset list ("Norman Combinatorial
+CRISPRa"), nowhere near the prompt format. There is no `Gene activation:` label,
+no activation branch in `build_prompt`, and no statement that Norman's prompt
+differs from the worked K562 CRISPRi example. The label was therefore made an
+explicit parameter (`CANDIDATE_FIELDS`) rather than guessed once in silence, and
+the choice resolved by measurement.
+
+**What was established first, at no cost.** Two structural checks show the label
+is the *only* place perturbation direction could enter the system:
+
+* The released knowledge-graph entries carry none. They are not prose but edge
+  lists of `GENE functional PARTNER` lines (median 48 lines), and **0 of 19,881**
+  mention knockdown, activation, repression, silencing or any cognate.
+* The shipped decoder cannot carry it either. Its features are
+  `[is_up, rank, n_up, n_down] + task_one_hot(8) + baseline`, and the task
+  one-hot indexes a *decoding* task, not a perturbation type.
+
+So direction reaches the output only through the LM, conditioned on one token.
+
+A correction to the matcher behind the first figure: it originally listed
+`knockdown` and `knock-down` as whole words and so would have reported an entry
+saying "knocked down" as carrying no direction -- a broken matcher presented as
+a measurement. It now matches the stem `knock`, over-matching deliberately,
+because a false positive costs a look at the entry while a false negative
+silently supports the claim being tested. The widened matcher still returns 0 of
+19,881, so the finding survives a strictly more aggressive test.
+
+**The probe.** Under CRISPRa the targeted gene rises almost by construction, so
+the perturbed gene itself is where a knockdown label and the truth disagree
+maximally. On all 130 held-out cases (`scripts/characterize_label.py`, read-only):
+
+| | |
+|---|---|
+| truth: perturbed gene up | 246 of 247 in-panel slots (median LFC +0.452) |
+| model names it at all | 103 of 247 (42%) |
+| model calls it **up** | **88 of 103 (85%)** |
+| model calls it down | 15 of 103 |
+| sign agreement with truth | 85% |
+
+**Consequence:** the documented label does not govern direction. Told
+"knockdown" about an activation experiment, the model still predicts activation
+biology -- for `AHR+KLF1` it emits `+KLF1` and opens its up-list with
+`HBZ, HBG2, HBG1, HBA1, ALAS2, GYPB, BLVRB`, the erythroid programme KLF1
+activation drives. Direction is read from the perturbation's identity and the
+cell context, not from the label.
+
+That is evidence the caveat is small, not proof it is absent: 15 of 103 slots
+still go down, and this probe sees one gene per perturbation rather than the
+scored vector. A paired `Gene activation:` pass over the same 130 cases is
+running to measure `D3(activation) - D3(knockdown)` directly
+(`scripts/score_label.py`); until it lands, the headline number stands under the
+documented label with this probe as its support.
+
+A separate observation the probe turned up, not about the label: the model omits
+its own perturbed gene from the ranking in 58% of in-panel slots, and when it
+does name it the median position is 101. Whatever the decoder receives about the
+targeted gene, it is usually nothing.
+
 ```
 ## YYYY-MM-DD — <one-line summary>
 

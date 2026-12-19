@@ -45,7 +45,9 @@ from cgablate.eval import PearsonDeltaSpec, paired_difference, pearson_delta
 from cgablate.eval.bootstrap import bootstrap_pvalue, holm_correct
 from cgablate.nulls import random_ranking
 from cgablate.pipeline.cache import GenerationCache
-from cgablate.pipeline.perturbation import load_kg_sentences, with_kg_descriptions
+from cgablate.pipeline.perturbation import (CANDIDATE_FIELDS, GENETIC_FIELD,
+                                           load_kg_sentences,
+                                           with_kg_descriptions)
 from cgablate.pipeline.prompt import render
 from cgablate.provenance import git_sha, write_json
 from cgablate.types import GeneRanking
@@ -59,6 +61,11 @@ def parse_args(argv=None):
     ap.add_argument("--model-dir", default="data/cellgemma/model")
     ap.add_argument("--cache", default="artifacts/generations/norman_ref.jsonl")
     ap.add_argument("--split", default="test")
+    ap.add_argument("--field", default=GENETIC_FIELD, choices=list(CANDIDATE_FIELDS),
+                    help="perturbation field label the cache was generated "
+                         "under. The prompt hash includes it, so scoring an "
+                         "activation-label cache with the default label "
+                         "matches nothing rather than matching wrongly")
     ap.add_argument("--n-boot", type=int, default=2000)
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--out", default="artifacts/credit_table/d3_shipped.json")
@@ -80,7 +87,7 @@ def main(argv=None) -> int:
 
     dataset = load_npz(args.dataset)
     kg = load_kg_sentences(Path(args.model_dir) / "kg_sentences.json")
-    dataset, _ = with_kg_descriptions(dataset, kg, skip_missing=True)
+    dataset, _ = with_kg_descriptions(dataset, kg, field=args.field, skip_missing=True)
     decoder = ShippedExpressionDecoder.load(args.decoder_dir)
     panel = dataset.panel
     mean_shift = decoder.released_mean_shift(panel)
@@ -122,6 +129,7 @@ def main(argv=None) -> int:
         return decoder.predict(rs, panel)
 
     print(f"Dataset   : {dataset.name}, {panel.n_genes:,} genes")
+    print(f"Field     : {args.field!r}")
     print(f"Generations: {len(cases)} of {len(dataset.split(args.split))} "
           f"{args.split} cases  (all comparisons paired on these {len(cases)})")
     print(f"Revision  : {', '.join(sorted(revisions))}")
@@ -219,6 +227,7 @@ def main(argv=None) -> int:
         "git_sha": git_sha(),
         "dataset": dataset.name,
         "split": args.split,
+        "perturbation_field": args.field,
         "n_cases": len(cases),
         "n_cases_in_split": len(dataset.split(args.split)),
         "model_revisions": sorted(revisions),
@@ -244,8 +253,8 @@ def main(argv=None) -> int:
             "pooling depth",
             "generations truncate at max_new_tokens=8192 with an all-up tail, so "
             "n_up/n_down reflect where generation stopped",
-            "perturbation field label for CRISPRa is undocumented; this run used "
-            "the card's only documented label",
+            f"perturbation field label for CRISPRa is undocumented; this run "
+            f"used {args.field!r}",
         ],
     })
     print(f"\nWrote {args.out}")

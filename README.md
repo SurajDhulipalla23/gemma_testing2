@@ -290,11 +290,12 @@ and a median of 925 named genes; 48 of the 130 ran to the 8,192-token cap.
 Of the three caveats that stood when this number was first reported, the
 control profile is now checked against the release and runs the *conservative*
 way — see [the control profile, checked against the release](#the-control-profile-checked-against-the-release)
-below. Two remain, and both bear on the number: the CRISPRa field label is
-undocumented and this pass used the card's only documented one; and truncation
-removes an all-up tail, so `n_up`/`n_down` partly encode where generation
-stopped rather than only what the model ranked. It remains one dataset, one arm
-and one metric definition.
+below. The CRISPRa field label is undocumented and this pass used the card's
+only documented one, but that label turns out not to govern direction at all —
+see [the CRISPRa field label](#the-crispra-field-label-and-the-one-bit-of-direction-in-the-prompt).
+One caveat is still untouched: truncation removes an all-up tail, so
+`n_up`/`n_down` partly encode where generation stopped rather than only what the
+model ranked. It remains one dataset, one arm and one metric definition.
 
 Two earlier passes over 20 cases each agree with it and are kept in the log: a
 clustered alphabetical sample (`D3 − D1 = −0.0608`) and a random redraw
@@ -354,6 +355,62 @@ needs a fresh ~14 h generation pass because every prompt hash changes with it.
 The overlap figures bound the expected effect — such a pass would differ from
 this one about as much as two released control cells differ from each other —
 without measuring it.
+
+### The CRISPRa field label, and the one bit of direction in the prompt
+
+The second standing caveat. Norman is CRISPR **activation**; the model card
+documents exactly one genetic field label and states it for genetic
+perturbations as a class:
+
+> **Genetic perturbations:** `Gene knockdown:` followed by the gene's
+> knowledge-graph sentence [...]
+
+`CRISPRa` appears exactly once in the whole card, in the dataset list — "Norman
+Combinatorial CRISPRa" — and nowhere near the prompt format. There is no
+`Gene activation:` label, no activation code path in `build_prompt`, and no
+statement that Norman's prompt differs. So every generation in this project has
+told the model "knockdown" about an activation experiment.
+
+**Two structural checks make the label the only place direction could enter.**
+
+First, the knowledge-graph entries carry none. They are not prose: each is an
+edge list of `GENE functional PARTNER` lines (median 48 lines, 1,103
+characters), and **0 of 19,881** mention knockdown, activation, repression,
+silencing or any cognate. The matcher behind that figure uses stems rather than
+whole words — an earlier version listed `knockdown` and `knock-down` in full
+and so would have missed a plain "knocked down", turning a measurement into a
+broken matcher; `tests/test_label.py` pins that it can find direction words when
+they are there.
+
+Second, the shipped decoder cannot carry direction either. Its features are
+`[is_up, rank, n_up, n_down] + task_one_hot(8) + baseline`, and the task
+one-hot indexes a *decoding* task, not a perturbation type. Direction can only
+reach the output through the LM, conditioned on the prompt text.
+
+The field label is therefore a single bit of direction in the entire input.
+
+**The probe: the perturbed gene itself.** Under CRISPRa the targeted gene rises
+almost by construction, so it is the one gene where a knockdown label and the
+truth disagree maximally. This reads off cached generations and costs nothing:
+
+```bash
+python scripts/characterize_label.py
+```
+
+On all 130 held-out cases, truth puts the perturbed gene up in **246 of 247**
+in-panel slots (median LFC +0.452). The model, told `Gene knockdown:`, names the
+perturbed gene in only 103 of those slots — it omits its own target more often
+than not — and of the ones it names it calls **88 up and 15 down (85% up)**,
+agreeing with truth 85% of the time.
+
+**So the label does not govern direction.** The model reads direction from the
+perturbation's identity and the cell context, not from the one token that states
+it. `AHR+KLF1` shows it plainly. Told "knockdown", the model emits
+`+KLF1` — the perturbed gene, marked up — and its up-list opens
+`HBZ, HBG2, HBG1, HBA1, ALAS2, GYPB, BLVRB`: the erythroid programme that KLF1
+*activation* drives. (The raw output interleaves up and down calls,
+`+HBZ -STXBP5 +HBG2 -MEF2C ...`, so those are every other token rather than a
+contiguous run.)
 
 ### What the real data already shows
 
