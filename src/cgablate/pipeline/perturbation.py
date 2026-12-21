@@ -35,6 +35,7 @@ from ..types import Dataset, PerturbationCase
 __all__ = [
     "GENETIC_FIELD",
     "CANDIDATE_FIELDS",
+    "LABEL_IMPLIES_UP",
     "load_kg_sentences",
     "describe_genetic",
     "with_kg_descriptions",
@@ -51,6 +52,14 @@ GENETIC_FIELD = "Gene knockdown:"
 #: one and is the default everywhere; the second is the obvious alternative if
 #: activation had its own label.
 CANDIDATE_FIELDS = (GENETIC_FIELD, "Gene activation:")
+
+#: Which direction each candidate label asserts for the perturbed gene itself.
+#: The field label is the only part of the prompt that states a direction (the
+#: knowledge-graph entries are undirected edge lists), so this is the whole of
+#: the prompt's directional content, and reading a probe's up fraction without
+#: it inverts the finding: 95% up means the model DEFIES a knockdown label and
+#: AGREES with an activation one. Same number, opposite conclusions.
+LABEL_IMPLIES_UP = {GENETIC_FIELD: False, "Gene activation:": True}
 
 
 #: Legacy gene symbols used by the 2019 Norman release that HGNC has since

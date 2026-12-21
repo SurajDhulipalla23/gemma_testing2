@@ -290,9 +290,12 @@ and a median of 925 named genes; 48 of the 130 ran to the 8,192-token cap.
 Of the three caveats that stood when this number was first reported, the
 control profile is now checked against the release and runs the *conservative*
 way — see [the control profile, checked against the release](#the-control-profile-checked-against-the-release)
-below. The CRISPRa field label is undocumented and this pass used the card's
-only documented one, but that label turns out not to govern direction at all —
-see [the CRISPRa field label](#the-crispra-field-label-and-the-one-bit-of-direction-in-the-prompt).
+below. The CRISPRa field label is now measured rather than assumed: a paired
+`Gene activation:` pass over the same 130 cases scores **+0.0285** higher
+[+0.0031, +0.0546], so the documented label does cost the reference system
+accuracy — but not enough to lift D3 above D1, and it changes list length
+rather than direction. See
+[the CRISPRa field label](#the-crispra-field-label-and-the-one-bit-of-direction-in-the-prompt).
 One caveat is still untouched: truncation removes an all-up tail, so
 `n_up`/`n_down` partly encode where generation stopped rather than only what the
 model ranked. It remains one dataset, one arm and one metric definition.
@@ -411,6 +414,45 @@ it. `AHR+KLF1` shows it plainly. Told "knockdown", the model emits
 *activation* drives. (The raw output interleaves up and down calls,
 `+HBZ -STXBP5 +HBG2 -MEF2C ...`, so those are every other token rather than a
 contiguous run.)
+
+**But the label is still load-bearing.** A second full pass over the same 130
+cases under `Gene activation:` settles it by measurement rather than by probe:
+
+```bash
+python scripts/score_label.py          # paired, both caches
+```
+
+| contrast | Pearson d | 95% CI | Holm adj. p |
+|---|---|---|---|
+| **D3(activation) − D3(knockdown)** | **+0.0285** | [+0.0031, +0.0546] | 0.0310 |
+| D3(knockdown) − D1 | −0.0737 | [−0.1052, −0.0376] | 0.0015 |
+| D3(activation) − D1 | **−0.0452** | [−0.0763, −0.0121] | 0.0110 |
+
+The documented label was costing the reference system 0.0285 Pearson, so every
+other number here understates it by that much. The mechanism is visible before
+decoding: the activation label roughly **halves the emitted list** (median
+925 → 538 genes; 48 → 30 cases at the token cap) while barely moving the up
+fraction (57.0% → 56.9%) or the signs of genes both passes name (median
+agreement 0.979 on shared genes, though median Jaccard is only 0.196). It also
+makes the model name its own target far more often (103 → 131 slots) and call it
+up more confidently (85% → 95%). The label changes *how much* the model says —
+which `n_up`/`n_down` feed straight to the decoder — not *which way*.
+
+**The headline is unaffected.** Under the better label D3 is still significantly
+*below* D1, so a real generated ranking scores worse than no ranking at all on
+both readings of the card. The honest credit fraction moves from −0.553 to
+**−0.435**, the spec figure from 0.514 to 0.590; both stay on the same side of
+every threshold that matters. The caveat is now measured, not bounded, and it
+runs the conservative way.
+
+One reading error this pass caused, since it is the kind that survives review:
+the single-cache probe treated a high up fraction as proof the label is ignored.
+That holds only in the knockdown frame, where up contradicts the label. Pointed
+at the activation cache it called 95%-up the model *defying* `Gene activation:`,
+when up is exactly what that label asserts — the same number, opposite
+conclusions. `LABEL_IMPLIES_UP` now records what each label claims, and under a
+label that agrees with the biology the probe says so and defers to the paired
+contrast instead of reporting a verdict it cannot support.
 
 ### What the real data already shows
 

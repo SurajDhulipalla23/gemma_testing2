@@ -25,6 +25,7 @@ from cgablate.eval.label import (DIRECTION_WORDS, directional_entries,
                                  summarise)
 from cgablate.pipeline.cache import GenerationCache
 from cgablate.pipeline.perturbation import (CANDIDATE_FIELDS, GENETIC_FIELD,
+                                            LABEL_IMPLIES_UP,
                                             with_kg_descriptions)
 from cgablate.pipeline.prompt import render
 from cgablate.types import GenePanel, GeneRanking, Generation, PerturbationCase
@@ -242,3 +243,31 @@ class TestLabelIsPartOfThePromptHash:
         text = render(ds.cases[0], ds, warn_unverified=False).text
         assert "Gene activation:" in text
         assert "Gene knockdown:" not in text
+
+
+class TestLabelImpliesUp:
+    """The map that keeps a probe's up fraction from being read backwards."""
+
+    def test_it_covers_every_candidate_field(self):
+        """A label with no entry would raise KeyError mid-probe."""
+        assert set(LABEL_IMPLIES_UP) == set(CANDIDATE_FIELDS)
+
+    def test_the_documented_label_implies_down(self):
+        assert LABEL_IMPLIES_UP[GENETIC_FIELD] is False
+
+    def test_the_activation_label_implies_up(self):
+        assert LABEL_IMPLIES_UP["Gene activation:"] is True
+
+    def test_the_same_up_fraction_means_opposite_things(self):
+        """Why the map exists at all.
+
+        95% up is the model *defying* a knockdown label and *agreeing*
+        with an activation one. Reading the number without the frame
+        reported the activation pass as evidence the label is ignored,
+        which is the opposite of what it shows.
+        """
+        up_fraction = 0.95
+        agrees = {f: (up_fraction if implies_up else 1.0 - up_fraction)
+                  for f, implies_up in LABEL_IMPLIES_UP.items()}
+        assert agrees[GENETIC_FIELD] < 0.1
+        assert agrees["Gene activation:"] > 0.9

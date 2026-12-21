@@ -44,6 +44,7 @@ from cgablate.data import load_npz
 from cgablate.eval.label import directional_entries, probe, summarise
 from cgablate.pipeline.cache import GenerationCache
 from cgablate.pipeline.perturbation import (CANDIDATE_FIELDS, GENETIC_FIELD,
+                                            LABEL_IMPLIES_UP,
                                             load_kg_sentences,
                                             with_kg_descriptions)
 from cgablate.pipeline.prompt import render
@@ -112,8 +113,8 @@ def main(argv=None) -> int:
     print("TRUTH -- the perturbed gene's own log-fold change:")
     print(f"  up   : {s['truth_up_fraction']:.0%}   "
           f"median LFC {s['truth_median_lfc']:+.3f}")
-    print("  CRISPRa raises the targeted gene, so this is the direction a")
-    print("  knockdown label would get wrong.")
+    print("  CRISPRa raises the targeted gene, so this is the direction the")
+    print("  documented 'Gene knockdown:' label gets wrong.")
     if "model_up_fraction" in s:
         print()
         print(f"MODEL -- sign it gave the perturbed gene under {args.field!r}:")
@@ -124,7 +125,28 @@ def main(argv=None) -> int:
         print(f"  median position in the emitted list: "
               f"{s['median_position']:.0f}")
         print()
-        if s["model_up_fraction"] >= 0.75:
+        # What the label itself asserts about the perturbed gene. Reading the
+        # up fraction without this is how an earlier version of this block
+        # reported 95% up under 'Gene activation:' as the model DEFYING its
+        # label, when up is exactly what that label implies. The same number
+        # means opposite things in the two frames, so the frame has to be
+        # named before the number is interpreted.
+        implies_up = LABEL_IMPLIES_UP[args.field]
+        follows_label = (s["model_up_fraction"] if implies_up
+                         else 1.0 - s["model_up_fraction"])
+        print(f"  {args.field!r} implies the gene goes "
+              f"{'UP' if implies_up else 'DOWN'}; the model agrees")
+        print(f"  with the label on {follows_label:.0%} of named slots.")
+        print()
+        if implies_up:
+            # Label and biology point the same way, so agreement with one is
+            # agreement with the other. This cache alone cannot separate them.
+            print("  Here the label agrees with the biology, so this probe")
+            print("  cannot tell the two apart -- a high up fraction is")
+            print("  consistent with the model reading the label AND with it")
+            print("  ignoring the label. Only the paired contrast across both")
+            print("  labels separates them (scripts/score_label.py).")
+        elif s["model_up_fraction"] >= 0.75:
             print("  The model calls the perturbed gene UP despite being told")
             print(f"  {args.field!r}. On this probe the label does not govern")
             print("  direction: the model reads it from the perturbation's own")

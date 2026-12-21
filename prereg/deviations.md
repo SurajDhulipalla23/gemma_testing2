@@ -903,12 +903,53 @@ biology -- for `AHR+KLF1` it emits `+KLF1` and opens its up-list with
 activation drives. Direction is read from the perturbation's identity and the
 cell context, not from the label.
 
-That is evidence the caveat is small, not proof it is absent: 15 of 103 slots
-still go down, and this probe sees one gene per perturbation rather than the
-scored vector. A paired `Gene activation:` pass over the same 130 cases is
-running to measure `D3(activation) - D3(knockdown)` directly
-(`scripts/score_label.py`); until it lands, the headline number stands under the
-documented label with this probe as its support.
+That was evidence the caveat is small, not proof it is absent: 15 of 103 slots
+still went down, and the probe sees one gene per perturbation rather than the
+scored vector. **The paired pass has now landed**, and it corrects the sentence
+above in one respect.
+
+**The measured label effect.** A second full generation pass over the same 130
+cases under `Gene activation:` (130 records, all 130 prompt hashes distinct from
+the knockdown cache, so the label did change every prompt), scored paired
+(`scripts/score_label.py`):
+
+| contrast | Pearson d | 95% CI | Holm adj. p |
+|---|---|---|---|
+| **D3(activation) - D3(knockdown)** | **+0.0285** | [+0.0031, +0.0546] | 0.0310 REJECTED |
+| D3(knockdown) - D1 | -0.0737 | [-0.1052, -0.0376] | 0.0015 REJECTED |
+| D3(activation) - D1 | **-0.0452** | [-0.0763, -0.0121] | 0.0110 REJECTED |
+
+So the label **is** load-bearing, just not through direction. The documented
+`Gene knockdown:` label was costing the reference system 0.0285 Pearson on this
+dataset, and every earlier number in this project understates it by that much.
+Where the effect comes from is visible before decoding: the activation label
+roughly halves the emitted list (median 925 -> 538 genes, 48 -> 30 cases at the
+token cap) while barely touching the up fraction (57.0% -> 56.9%) or the signs
+of genes both passes name (median agreement 0.979 on shared genes; median
+Jaccard only 0.196). It also makes the model name its own target far more often
+(103 -> 131 of 247 slots) and call it up more confidently (85% -> 95%). The
+label moves *how much and how long* the model says, and `n_up`/`n_down` carry
+that straight into the decoder -- it does not move *which way*.
+
+**Consequence for the headline: none.** Under the better label D3 is still
+significantly **below** D1, so the central finding -- that a real generated
+ranking scores worse than supplying no ranking at all -- holds under both
+readings of the card. The honest credit fraction moves from -0.553 to **-0.435**
+(`artifacts/credit_table/d3_shipped_activation130.json`); the spec figure moves
+from 0.514 to 0.590. Both stay on the same side of every threshold that
+matters. The caveat is now measured rather than bounded, and it is the
+conservative direction for the preregistered hypothesis.
+
+**A reading error this pass caused, and the fix.** The single-cache probe
+classified a >=75% up fraction as "the label does not govern direction". That
+branch was written in the knockdown frame, where up contradicts the label. Run
+on the activation cache it reported 95% up as the model *defying* `Gene
+activation:` -- when up is precisely what that label asserts. The same number
+means opposite things in the two frames. `LABEL_IMPLIES_UP` now records what
+each label claims, the probe names the frame before interpreting the number, and
+under a label that agrees with the biology it says plainly that this probe
+cannot separate label-following from biology-following and defers to the paired
+contrast. Pinned by `TestLabelImpliesUp`.
 
 A separate observation the probe turned up, not about the label: the model omits
 its own perturbed gene from the ranking in 58% of in-panel slots, and when it
