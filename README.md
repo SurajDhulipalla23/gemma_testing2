@@ -2,6 +2,14 @@
 
 A credit-decomposition harness for two-stage cell models.
 
+> **[RESULTS.md](RESULTS.md) is the spec's §1.1 deliverable**: the decomposition
+> stated once, the preregistered thresholds adjudicated, and what the Norman
+> data does and does not establish. Read it before any figure below. Note up
+> front that the Phase 0 reproduction gate has **not** cleared — this harness
+> reproduces the card's baseline column (+0.5425 vs 0.53 ± 0.05) but not its
+> CellGemma column (+0.4688 vs 0.74 ± 0.02) — so everything here decomposes
+> credit for *this reproduction*, not for the published system.
+
 When a fitted, dataset-specific decoder sits downstream of a frozen generative
 model, the reported metric is computed on **the decoder's** output. A good
 number can therefore come from three places, only one of which is the

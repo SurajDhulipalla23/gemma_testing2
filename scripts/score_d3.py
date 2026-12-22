@@ -161,9 +161,25 @@ def main(argv=None) -> int:
           f"[{lens.min():,}-{lens.max():,}] | up fraction "
           f"{ups.sum()/max(1, lens.sum()):.1%}\n")
 
-    # The four reference points, all on the same cases.
+    # The reference points, all on the same cases.
     d1 = score(np.broadcast_to(mean_shift, truth.shape))
     d3 = score(predict(rankings))
+    # D2 -- the spec's "key arm": the decoder fed the mean-shift ranking the
+    # prompt already carries, LM bypassed entirely. Its input is identical for
+    # every case (the mean shift is dataset-wide), so it carries exactly zero
+    # perturbation-specific signal while still being a real, well-formed
+    # decoder input. That makes it the floor Sec. 1.1 actually defines -- "the
+    # metric achievable when the decoder's input carries no
+    # perturbation-specific signal" -- unlike the random-ranking floor, which
+    # corrupts the input rather than merely uninforming it.
+    # The cap applies to D2 as well. Its ranking is 1,000 genes, and leaving it
+    # uncut while D3 is capped would compare three arms at three different
+    # budgets -- which the truncation sweep shows is worth more than the effect
+    # being measured, and would flatter D3 by penalising its own floor.
+    d2_rankings = [c.mean_shift for c in cases]
+    if args.cap is not None:
+        d2_rankings = [r.truncate_at(args.cap) for r in d2_rankings]
+    d2 = score(predict(d2_rankings))
     oracle_rs, floor_rs = [], []
     for case, r in zip(cases, rankings):
         residual = np.asarray(case.true_lfc) - mean_shift
@@ -179,6 +195,7 @@ def main(argv=None) -> int:
 
     print(f"{'arm':<28s} {'Pearson d (LFC)':>16s} {'residual':>12s}")
     for name, s in [("D1  mean shift only", d1), ("floor  random ranking", floor),
+                    ("D2  decoder(mean-shift)", d2),
                     ("D3  real generation", d3), ("oracle  true DE ranking", oracle)]:
         res = np.nanmean(s["residual"]) if np.any(np.isfinite(s["residual"])) else np.nan
         res_txt = f"{res:+.4f}" if np.isfinite(res) else "   undef"
@@ -189,6 +206,10 @@ def main(argv=None) -> int:
     or_vs_d1 = paired_difference(oracle["lfc"], d1["lfc"], n_boot=args.n_boot, seed=args.seed)
     d3_vs_fl = paired_difference(d3["lfc"], floor["lfc"], n_boot=args.n_boot, seed=args.seed)
     or_vs_fl = paired_difference(oracle["lfc"], floor["lfc"], n_boot=args.n_boot, seed=args.seed)
+    d3_vs_d2 = paired_difference(d3["lfc"], d2["lfc"], n_boot=args.n_boot, seed=args.seed)
+    or_vs_d2 = paired_difference(oracle["lfc"], d2["lfc"], n_boot=args.n_boot, seed=args.seed)
+    print(f"  D3     - D2     : {d3_vs_d2}   <-- over the honest floor")
+    print(f"  oracle - D2     : {or_vs_d2}")
     print(f"  D3     - D1     : {d3_vs_d1}")
     print(f"  oracle - D1     : {or_vs_d1}")
     print(f"  D3     - floor  : {d3_vs_fl}")
@@ -225,8 +246,10 @@ def main(argv=None) -> int:
 
     honest = fraction(d3_vs_d1, or_vs_d1)
     spec_f = fraction(d3_vs_fl, or_vs_fl)
+    d2_f = fraction(d3_vs_d2, or_vs_d2)
     print("\nLM credit fraction -- how much of the decoder's expressible range the")
     print("real generation actually realises:")
+    print(f"  D2-floor (D3-D2)/(oracle-D2)      : {d2_f:.3f}   <-- Sec. 1.1")
     print(f"  honest  (D3-D1)/(oracle-D1)       : {honest:.3f}")
     print(f"  spec    (D3-floor)/(oracle-floor) : {spec_f:.3f}")
     print("  The spec denominator starts from a CORRUPTED baseline, not an")
@@ -266,13 +289,17 @@ def main(argv=None) -> int:
             name: {"lfc": float(np.nanmean(s["lfc"])),
                    "residual": (float(np.nanmean(s["residual"]))
                                 if np.any(np.isfinite(s["residual"])) else None)}
-            for name, s in [("d1", d1), ("floor", floor), ("d3", d3), ("oracle", oracle)]
+            for name, s in [("d1", d1), ("floor", floor), ("d2", d2),
+                            ("d3", d3), ("oracle", oracle)]
         },
         "paired": {"d3_minus_d1": d3_vs_d1.to_dict(),
                    "oracle_minus_d1": or_vs_d1.to_dict(),
                    "d3_minus_floor": d3_vs_fl.to_dict(),
-                   "oracle_minus_floor": or_vs_fl.to_dict()},
-        "credit_fraction": {"honest": honest, "spec": spec_f},
+                   "oracle_minus_floor": or_vs_fl.to_dict(),
+                   "d3_minus_d2": d3_vs_d2.to_dict(),
+                   "oracle_minus_d2": or_vs_d2.to_dict()},
+        "credit_fraction": {"honest": honest, "spec": spec_f,
+                            "d2_floor": d2_f},
         "caveats": [
             "control profile pools all control cells; the released controls look "
             "like single deep cells, and normalise-then-log1p is not invariant to "
