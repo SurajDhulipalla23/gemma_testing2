@@ -124,6 +124,22 @@ class GeneRanking:
     def __len__(self) -> int:
         return len(self.genes)
 
+    def truncate_at(self, k: int) -> "GeneRanking":
+        """The list as it would be had generation stopped after ``k`` genes.
+
+        A cap only binds on lists longer than itself, so a shorter list is
+        returned unchanged rather than padded. This is the counterfactual the
+        8,192-token cap actually imposes: 48 of 130 held-out generations ran
+        into it, and ``n_up``/``n_down`` reach the decoder, so where generation
+        stopped is itself a decoder input. Sweeping ``k`` turns that confound
+        into a measured dose-response instead of a standing caveat.
+        """
+        if k < 0:
+            raise ValueError(f"k must be non-negative, got {k}")
+        if k >= len(self.genes):
+            return self
+        return GeneRanking(genes=self.genes[:k], signs=self.signs[:k])
+
     @property
     def tokens(self) -> tuple[str, ...]:
         return tuple(

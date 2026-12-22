@@ -622,7 +622,7 @@ theoretical one.
 pools all 9,702 control cells while the released controls look like single deep
 cells; the CRISPRa field label is undocumented and this run used the card's only
 documented label; and truncation removes an all-up tail, so `n_up`/`n_down`
-partly encode where generation stopped.
+partly encode where generation stopped. [erratum 2026-12-22: "all-up" generalized one case; pooled over the 48 capped cases the tail is 64% up, not 100%.]
 
 **Cost, corrected:** the single-case measurement of 975 s was unrepresentative.
 Over 19 fresh generations the mean is 341.7 s with a **median of 117.4 s** --
@@ -683,7 +683,7 @@ below 20 and the interval is still mildly optimistic -- that is a property of
 the dataset rather than of the draw, and it cannot be fixed by sampling. Every
 caveat in the previous entry stands unchanged: the pooled control profile, the
 undocumented CRISPRa field label, and the all-up truncation tail (5 of 20 cases
-hit the 8,192-token cap here).
+hit the 8,192-token cap here). [erratum 2026-12-22: "all-up" generalized one case; pooled over the 48 capped cases the tail is 64% up, not 100%.]
 
 **Cost:** 20 fresh generations at a mean of 324.2 s, **median 147.1 s**, 9.9
 new tokens/s, confirming the corrected projection -- a full 130-case pass is
@@ -760,7 +760,7 @@ figure would overstate the precision of every arm comparison in the project.
 list lengths 100-3,222, median 925 named; 48 of 130 ran to the 8,192-token cap.
 
 **Still open, unchanged by the larger sample:** the pooled control profile, the
-undocumented CRISPRa field label, and the all-up truncation tail. The larger
+undocumented CRISPRa field label, and the all-up truncation tail. [erratum 2026-12-22: "all-up" generalized one case; pooled over the 48 capped cases the tail is 64% up, not 100%.] The larger
 sample fixes the sampling objection and nothing else -- it is still one dataset,
 one arm and one metric definition, and the three caveats above are each capable
 of moving the baseline this result is measured against.
@@ -843,7 +843,7 @@ changes and every prompt hash with it. The rank-overlap figures say such a pass
 would differ from this one about as much as two released control cells differ
 from each other, which bounds the expected effect without measuring it. The
 undocumented CRISPRa field label and the all-up truncation tail are untouched by
-any of this.
+any of this. [erratum 2026-12-22: "all-up" generalized one case; pooled over the 48 capped cases the tail is 64% up, not 100%.]
 
 ## 2026-12-19 -- The field label is the prompt's only bit of direction, and the LM ignores it
 
@@ -955,6 +955,94 @@ A separate observation the probe turned up, not about the label: the model omits
 its own perturbed gene from the ranking in 58% of in-panel slots, and when it
 does name it the median position is 101. Whatever the decoder receives about the
 targeted gene, it is usually nothing.
+
+## 2026-12-22 -- The truncation tail runs backwards: the cap is propping the score up
+
+**Spec:** Sec. 0 rule 4 requires matching the published metric exactly, and the
+arm table treats the generated ranking as the LM's contribution. Neither
+anticipates that the ranking's usefulness would depend on where generation
+stopped.
+
+**Deviation:** the 8,192-token cap bit on 48 of 130 held-out knockdown
+generations (30 of 130 under `Gene activation:`), and `n_up`/`n_down` are
+decoder inputs, so where generation stopped is itself part of what the decoder
+is told. This was logged as a standing caveat three times without being
+measured. It is now measured, and it points the other way.
+
+**First, a correction.** The caveat was filed as "truncation removes an all-up
+tail", generalized from a single case whose last 246 positions were 100% up.
+Pooled over all 48 capped cases the up fraction drifts from 49% in the first 200
+positions to 64% in the last 200. That is a real drift and not nothing, but it
+is not an all-up tail, and the phrasing stood in the README and in four entries
+of this log. The README is corrected. The four log entries are left as written,
+because this is a dated record and rewriting past entries to match later
+findings is how a log stops being evidence; each instead carries an inline
+erratum pointing here.
+
+**The stratified split is uninformative, and had to be marked as such.** Capped
+cases give `D3 - D1 = -0.0784` against -0.0709 for the rest. Truncation is an
+outcome of generation rather than an assignment, and the two groups differ from
+the first token -- at absolute positions 200-400 the capped cases run 49% up
+against 63%, and they alternate sign more (flip rate 0.80 vs 0.63). Reading that
+table as the cap's effect confounds it with the kind of case that runs long.
+`scripts/score_truncation.py` prints it under an explicit DESCRIPTIVE ONLY
+header, and `TestScriptWiring` pins that the warning stays in the docstring.
+
+**The experiment.** Cutting a list is something that can be done to every case,
+so for each budget `k` every list longer than `k` is cut to it and the whole set
+rescored -- the counterfactual a lower cap imposes, applied within case, at no
+generation cost (`GeneRanking.truncate_at`, which returns the list unchanged
+when the cap does not bind).
+
+| cap k | D3 knockdown | D3 activation | oracle at k |
+|---|---|---|---|
+| 25 | +0.5416 | +0.5412 | +0.5362 |
+| 50 | **+0.5449** | +0.5468 | +0.5458 |
+| 100 | +0.5413 | **+0.5504** | +0.5881 |
+| 200 | +0.5008 | +0.5200 | +0.6130 |
+| 400 | +0.4672 | +0.4989 | +0.6167 |
+| full | +0.4688 | +0.4973 | +0.6756 |
+| D1 | +0.5425 | +0.5425 | -- |
+
+Cutting to 100 genes beats the uncut list by +0.0725 [+0.0400, +0.1005]
+(knockdown) and +0.0532 [+0.0264, +0.0779] (activation), Holm-corrected across
+the grid in both. The damage saturates past ~400 genes: every budget from 400 up
+is retained against the full list, so the deficit is incurred between genes 100
+and 400. The shape replicates across both labels.
+
+**The oracle rules out the obvious reading.** A long list is not merely too much
+for a 2,619-parameter decoder: given the *true* ranking the decoder improves
+monotonically with length (+0.5362 at k=25 to +0.6756 uncut). Long is good for
+truth and bad for the LM. The tail is wrong information, not excess information.
+
+**Consequence.** The cap was logged as something that might be depressing the
+measured score; it is holding it up. The reference system as shipped would score
+*lower* with a larger budget. `D3 < D1` still holds at every budget past 100
+genes and at the full list, so the central finding stands -- but its diagnosis
+changes: the deficit belongs to the tail, not to the ranking. At its best the
+ranking is worth +0.0080 [+0.0003, +0.0157] (k=100, activation) or +0.0025
+[+0.0004, +0.0045] (k=50, knockdown) over supplying nothing. Against a published
+delta of 0.21 that is under 4%, so the preregistered hypothesis holds rather
+than fails: the LM's ranking carries real signal in its first ~50-100 genes, and
+that signal is a small fraction of the gap it is credited with.
+
+**A second Holm family, and why.** The best budget is *chosen* by reading the
+sweep, so quoting its interval uncorrected reports a selection effect as a
+finding -- with nine budgets the best beats D1 by chance far more often than one
+time in twenty. The nine vs-D1 comparisons are therefore corrected as their own
+family; both optima survive (adjusted 0.0045 and 0.0370).
+
+**And a defect the sweep exposed in the spec's own metric.** The credit fraction
+is undefined near the optimum. Its denominator `oracle - D1` is +0.0034 at k=50
+-- a perfect 50-gene ranking is worth almost nothing through this decoder -- so
+the ratio reads +0.73 (knockdown) and +1.29 (activation), a credit fraction
+above 1. At k=25 the oracle falls *below* D1 (-0.0062), the denominator turns
+negative, and the ratio inverts sign while looking perfectly reasonable (+0.137).
+None of those figures mean anything. This is the same defect as the spec's
+`floor` denominator (2026-12-05) in the opposite direction: a ratio is only as
+meaningful as the range it divides by, and where the expressible range collapses
+only the absolute Pearson gain is readable. All figures above are quoted in
+Pearson for that reason.
 
 ```
 ## YYYY-MM-DD — <one-line summary>

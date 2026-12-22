@@ -219,9 +219,17 @@ That truncation is not composition-neutral. The sign mix drifts along the list:
 | 2,200–2,446 | **100%** |
 
 The model interleaves while it still has confident down-regulated genes, then
-emits only up-regulated ones. So cutting at 8,192 tokens removes an all-up tail,
-and with it changes the `n_up`/`n_down` counts the shipped decoder reads — those
-are global counts over whatever the list happened to be when generation stopped.
+emits only up-regulated ones. Cutting at 8,192 tokens therefore changes the
+`n_up`/`n_down` counts the shipped decoder reads — those are global counts over
+whatever the list happened to be when generation stopped.
+
+**Corrected once all 130 were in:** that case's 100%-up tail is not what the
+population does. Pooled over the 48 capped knockdown cases the up fraction
+drifts from 49% in the first 200 positions to **64% in the last 200** — a real
+drift, but nothing like all-up. The "all-up tail" phrasing that stood here, and
+in four places in the deviations log, generalized one case to 48. The drift, and
+what it costs, are measured in
+[the truncation tail](#the-truncation-tail-the-cap-is-doing-the-system-a-favour).
 
 **The cost of a real run.** That single case was unrepresentative. The
 distribution is bimodal: cases that stop at end-of-turn take 60–240 s, cases
@@ -296,9 +304,12 @@ below. The CRISPRa field label is now measured rather than assumed: a paired
 accuracy — but not enough to lift D3 above D1, and it changes list length
 rather than direction. See
 [the CRISPRa field label](#the-crispra-field-label-and-the-one-bit-of-direction-in-the-prompt).
-One caveat is still untouched: truncation removes an all-up tail, so
-`n_up`/`n_down` partly encode where generation stopped rather than only what the
-model ranked. It remains one dataset, one arm and one metric definition.
+Truncation is now measured too, and it runs backwards from how it was filed:
+cutting the list *helps*, and the 8,192-token cap is doing the system a
+favour — see
+[the truncation tail](#the-truncation-tail-the-cap-is-doing-the-system-a-favour).
+None of the three caveats is now untouched. It remains one dataset, one arm and
+one metric definition.
 
 Two earlier passes over 20 cases each agree with it and are kept in the log: a
 clustered alphabetical sample (`D3 − D1 = −0.0608`) and a random redraw
@@ -453,6 +464,89 @@ when up is exactly what that label asserts — the same number, opposite
 conclusions. `LABEL_IMPLIES_UP` now records what each label claims, and under a
 label that agrees with the biology the probe says so and defers to the paired
 contrast instead of reporting a verdict it cannot support.
+
+### The truncation tail: the cap is doing the system a favour
+
+The third standing caveat, and the one that inverted. The model never emits
+end-of-turn on long cases, so **48 of the 130** knockdown generations ran into
+the 8,192-token cap (30 of 130 under the activation label). That matters past
+the missing genes, because `n_up` and `n_down` are decoder *inputs*: where
+generation stopped is part of what the decoder is told.
+
+**Splitting on truncation answers nothing.** Capped cases score `D3 − D1` of
+−0.0784 and the rest −0.0709, which looks reassuring and means little:
+truncation is an *outcome* of generation, not an assignment, and the two groups
+differ from the first token. At absolute positions 200–400 the capped cases are
+**49% up-calls against 63%** for the rest, and they alternate sign far more
+(adjacent flip rate 0.80 vs 0.63). Cases that run long were already a different
+kind of generation.
+
+**Cutting a list, though, is something we can do to every case.** So for each
+budget *k*, every list longer than *k* is cut to it and the whole set rescored —
+the exact counterfactual a lower cap imposes, applied within case, needing no
+new generation:
+
+```bash
+python scripts/score_truncation.py
+```
+
+| cap *k* | D3 (knockdown) | D3 (activation) | oracle at *k* |
+|---|---|---|---|
+| 25 | +0.5416 | +0.5412 | +0.5362 |
+| **50** | **+0.5449** | +0.5468 | +0.5458 |
+| **100** | +0.5413 | **+0.5504** | +0.5881 |
+| 200 | +0.5008 | +0.5200 | +0.6130 |
+| 400 | +0.4672 | +0.4989 | +0.6167 |
+| 800 | +0.4625 | +0.4988 | +0.6343 |
+| full | +0.4688 | +0.4973 | +0.6756 |
+| *D1, no ranking* | *+0.5425* | *+0.5425* | — |
+
+**The ranking is informative for about 50–100 genes and actively harmful after
+that.** Cutting to 100 genes beats the uncut list by **+0.0725 [+0.0400,
++0.1005]** under the documented label and **+0.0532 [+0.0264, +0.0779]** under
+the activation one, Holm-corrected across the grid in both. The damage
+saturates past ~400 genes: `k400_vs_full` and everything above it is retained,
+so the deficit is incurred between genes 100 and 400 and nothing after that
+makes it worse. The shape replicates across both labels, which is the strongest
+evidence here that it is a property of the system rather than of one pass.
+
+**The oracle rules out the obvious explanation.** A long list is not simply too
+much for a 2,619-parameter decoder to handle: given the *true* ranking the
+decoder improves monotonically with length, +0.5362 at 25 genes to +0.6756 at
+full. Long is good for truth and bad for the LM. The tail is not excess
+information, it is wrong information.
+
+**So the caveat runs opposite to how it was filed.** The cap was logged as
+something that might be depressing the measured score. It is propping it up: the
+reference system as shipped would score *lower* with a larger budget, and the
+48 capped cases are the ones the cap rescued.
+
+**What this does to the headline.** `D3 < D1` holds at every budget past 100
+genes and at the full list, so a real generated ranking still scores worse than
+no ranking at all. What changes is the diagnosis: the deficit is the tail's
+doing, not the ranking's. At its best — `k=100` under the activation label — the
+ranking is worth **+0.0080 [+0.0003, +0.0157]** over supplying nothing, and
+`k=50` under the documented label **+0.0025 [+0.0004, +0.0045]**. Both survive
+Holm across the nine-budget family (adjusted 0.0045 and 0.0370), and both are
+reported with that family applied precisely because the best budget is *chosen*
+by reading the sweep: with nine budgets, the best beats D1 by chance far more
+often than one time in twenty.
+
+Set against a published Δ of 0.21, a best case of +0.008 is the preregistered
+hypothesis holding rather than failing. The LM's ranking carries real signal —
+the first ~50–100 genes of it — and that signal is worth under 4% of the gap it
+is credited with.
+
+**One thing the sweep breaks.** The credit fraction is *undefined* near the
+optimum. Its denominator is `oracle − D1`, and at `k=50` that is +0.0034 — a
+perfect 50-gene ranking is itself worth almost nothing through this decoder. The
+ratio then reads +0.73 (knockdown) and **+1.29** (activation), a "credit
+fraction" above 1, and at `k=25` the oracle falls *below* D1 (−0.0062) so the
+denominator turns negative and the ratio inverts. None of those numbers mean
+anything. Where the expressible range collapses, only the absolute Pearson gain
+is readable, which is why the figures above are quoted in Pearson and not as
+fractions. It is the same defect as the spec's `floor` denominator, in the other
+direction: a ratio is only as meaningful as the range it divides by.
 
 ### What the real data already shows
 
