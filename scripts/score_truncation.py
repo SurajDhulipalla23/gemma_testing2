@@ -73,6 +73,13 @@ def parse_args(argv=None):
                          "under; the prompt hash includes it")
     ap.add_argument("--grid", type=int, nargs="+", default=list(DEFAULT_GRID),
                     help="prefix budgets in genes")
+    ap.add_argument("--cv-splits", type=int, default=200,
+                    help="repeated split-half selections used to de-bias the "
+                         "best budget. The budget that wins on these cases is "
+                         "chosen by looking at them, so its score is "
+                         "optimistic; choosing on one half and scoring on the "
+                         "other estimates what a cap picked on other data "
+                         "would be worth. 0 disables it")
     ap.add_argument("--n-boot", type=int, default=2000)
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--out",
@@ -234,6 +241,50 @@ def main(argv=None) -> int:
               f"{'REJECTED' if h['rejected'] else 'retained'}")
     print()
 
+    # -- what the best budget is worth when it is not chosen on the same
+    #    cases it is scored on -----------------------------------------
+    if args.cv_splits > 0 and len(rows) > 1:
+        cv_rng = np.random.default_rng(args.seed)
+        per_k = np.stack([np.asarray(r["per_case_d3"], dtype=float)
+                          for r in rows])          # (n_budgets, n_cases)
+        gain = per_k - d1[None, :]
+        held, picked = [], []
+        n = len(cases)
+        for _ in range(args.cv_splits):
+            order = cv_rng.permutation(n)
+            a, b = order[: n // 2], order[n // 2:]
+            # Chosen on A by the same criterion used above: best mean D3.
+            k_star = int(np.nanargmax(np.nanmean(per_k[:, a], axis=1)))
+            held.append(float(np.nanmean(gain[k_star, b])))
+            picked.append(grid[k_star])
+        held = np.array(held)
+        in_sample = float(np.nanmax(np.nanmean(gain, axis=1)))
+        print(f"De-biasing the best budget ({args.cv_splits} split-half "
+              f"selections):")
+        print(f"  in-sample best   D3 - D1 = {in_sample:+.4f}  "
+              f"(budget chosen and scored on all {n} cases)")
+        print(f"  held-out         D3 - D1 = {np.mean(held):+.4f}  "
+              f"[{np.percentile(held, 2.5):+.4f}, "
+              f"{np.percentile(held, 97.5):+.4f}] over splits")
+        print(f"  selection bias            = "
+              f"{in_sample - float(np.mean(held)):+.4f}")
+        counts = {k: picked.count(k) for k in sorted(set(picked))}
+        print("  budget chosen on the training half: "
+              + ", ".join(f"{k:,}x{c}" for k, c in counts.items()))
+        print("  The interval is spread across splits, not a confidence "
+              "interval on\n  the population: each split scores only half "
+              "the cases.")
+        print()
+        cv_result = {"splits": args.cv_splits,
+                     "in_sample_best_gain": in_sample,
+                     "held_out_mean_gain": float(np.mean(held)),
+                     "held_out_lo": float(np.percentile(held, 2.5)),
+                     "held_out_hi": float(np.percentile(held, 97.5)),
+                     "selection_bias": in_sample - float(np.mean(held)),
+                     "budgets_chosen": {str(k): c for k, c in counts.items()}}
+    else:
+        cv_result = None
+
     best = max(rows, key=lambda r: r["d3"])
     best_key = f"k{best['k']}_vs_full"
     if best["d3"] > float(np.nanmean(d3_full)) and \
@@ -279,6 +330,7 @@ def main(argv=None) -> int:
         "vs_full": {name: {"difference": diff.to_dict(), **holm[name]}
                     for name, (diff, _) in comparisons.items()},
         "vs_d1_holm": holm_d1,
+        "cross_validated_best_budget": cv_result,
     })
     print(f"\nWrote {args.out}")
     return 0

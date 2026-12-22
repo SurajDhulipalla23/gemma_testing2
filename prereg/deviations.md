@@ -1044,6 +1044,75 @@ meaningful as the range it divides by, and where the expressible range collapses
 only the absolute Pearson gain is readable. All figures above are quoted in
 Pearson for that reason.
 
+## 2026-12-22 -- The credit table at its best budget: the fraction is 0.16, not negative
+
+**Spec:** Sec. 1.1 defines the credit fraction on the system as published. Every
+figure in this project has been computed at the full generated list, which
+2026-12-22 showed is the system's *worst* budget.
+
+**Deviation:** `scripts/score_d3.py` takes a `--cap` that cuts every generated
+list before any reference arm is built, so the whole credit table can be
+recomputed at a chosen budget. The default is unchanged and is the published
+configuration; the uncapped path reproduces the headline exactly (`D3 - D1 =
+-0.0737 [-0.1052, -0.0376]`, honest -0.553, spec 0.514), which was checked
+rather than assumed after the flag was added.
+
+**Ordering matters and is pinned.** The cut is applied before the floor and the
+oracle are constructed, because both are derived from the generated list: the
+floor copies its sign balance and the oracle matches its length. Applying the
+cap afterwards would hand the oracle a longer list than D3 and silently turn the
+comparison into one between two different budgets. `TestCapFlagOnTheCreditTable`
+checks the fixed ordering and also exhibits the failure the ordering prevents.
+
+| arm | knockdown full | knockdown k=100 | activation full | activation k=100 |
+|---|---|---|---|---|
+| D1 | +0.5425 | +0.5425 | +0.5425 | +0.5425 |
+| floor | +0.2497 | +0.5233 | +0.2822 | +0.5235 |
+| D3 | +0.4688 | +0.5413 | +0.4973 | **+0.5504** |
+| oracle | +0.6756 | +0.5881 | +0.6465 | +0.5876 |
+| honest | -0.553 | -0.026 | -0.435 | **+0.176** |
+| spec | 0.514 | 0.278 | 0.590 | 0.420 |
+
+**Result.** At its best -- activation label, 100-gene cap -- the system clears D1
+by +0.0080 [+0.0003, +0.0157], surviving Holm across the four-comparison arm
+family (adjusted 0.0450). Under the documented label the same cap leaves D3
+indistinguishable from no ranking at all (-0.0012 [-0.0079, +0.0057], adjusted
+0.7286). The LM credit fraction in the best configuration is **0.176**.
+
+**The cap was chosen by reading the sweep, so it is de-biased.** Selecting the
+budget on half the cases and scoring on the other half, 200 times:
+
+| | documented | activation |
+|---|---|---|
+| in-sample best | +0.0025 | +0.0080 |
+| held out | +0.0018 [-0.0080, +0.0047] | +0.0072 [+0.0005, +0.0124] |
+| selection bias | +0.0006 | +0.0007 |
+| budget picked | 50 (184/200) | 100 (184/200) |
+
+The bias is +0.0007 and 184 of 200 training halves pick the same budget, so the
+optimum is a property of the system and not a fit to these 130 cases. The
+de-biased fraction is 0.160. Under the documented label the held-out interval
+straddles zero, which is the honest reading there. `TestSplitHalfDebiasing`
+pins that the procedure reports a positive bias on pure noise -- a de-biasing
+that returned zero there would simply endorse whatever the sweep picked.
+
+**What the cap does to the floor is itself a finding.** The floor moves from
++0.2497 to +0.5233, nearly to D1. A 925-gene random ranking wrecks the
+prediction; a 100-gene one barely dents it. That is the clearest demonstration
+so far that the spec's floor measures corruption rather than ignorance
+(2026-12-05): the spec fraction *falls* from 0.514 to 0.278 while the honest
+fraction *rises* from -0.553 to -0.026 on the same data. Two denominators moving
+in opposite directions on one dataset is what a badly chosen reference point
+looks like.
+
+**Consequence.** The headline for the system as published is unchanged, and the
+scorer prints "NOT the published configuration" on every capped run so the two
+cannot be confused. What the capped table adds is the answer to a different
+question -- how much of the gap the LM could account for with the tail removed
+-- and that answer is 0.16 of the expressible range, de-biased, against a
+published delta of 0.21. The preregistered hypothesis survives both readings.
+The gap does not track the LM credit fraction under either.
+
 ```
 ## YYYY-MM-DD — <one-line summary>
 

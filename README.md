@@ -548,6 +548,67 @@ is readable, which is why the figures above are quoted in Pearson and not as
 fractions. It is the same defect as the spec's `floor` denominator, in the other
 direction: a ratio is only as meaningful as the range it divides by.
 
+### The credit table at its best budget
+
+The figures above are all computed at the full list — the published
+configuration, and the system's *worst* budget. Rescoring the whole table at a
+100-gene cap gives the reference system its best shot. `scripts/score_d3.py`
+takes `--cap` for this, applied before any reference arm is built so the floor's
+sign balance and the oracle's length both follow the cut list:
+
+```bash
+python scripts/score_d3.py --cap 100
+```
+
+| arm | knockdown, full | knockdown, *k*=100 | activation, full | activation, *k*=100 |
+|---|---|---|---|---|
+| D1 mean shift | +0.5425 | +0.5425 | +0.5425 | +0.5425 |
+| floor (random) | +0.2497 | +0.5233 | +0.2822 | +0.5235 |
+| **D3 real** | +0.4688 | +0.5413 | +0.4973 | **+0.5504** |
+| oracle (true DE) | +0.6756 | +0.5881 | +0.6465 | +0.5876 |
+| **honest fraction** | −0.553 | −0.026 | −0.435 | **+0.176** |
+| spec fraction | 0.514 | 0.278 | 0.590 | 0.420 |
+
+At its best — the activation label at a 100-gene cap — the two-stage system
+clears D1 by **+0.0080 [+0.0003, +0.0157]**, and that difference survives Holm
+across the four-comparison arm family (adjusted 0.0450). Under the documented
+label the same cap leaves D3 statistically indistinguishable from supplying no
+ranking at all (−0.0012 [−0.0079, +0.0057], adjusted 0.7286).
+
+So the **LM credit fraction is 0.176** in the system's best configuration. Not
+negative, as the published configuration makes it look, and not the ~0.5 a
+reader would infer from a 0.21 Pearson Δ attributed to a 4.5B-parameter LM.
+
+**Note what the cap does to the floor.** It moves from +0.2497 to +0.5233 —
+almost all the way to D1. That is the clearest demonstration yet that the floor
+measures *corruption* rather than ignorance: a 925-gene random ranking wrecks the
+prediction, a 100-gene one barely dents it, and neither tells you anything about
+what the LM contributes. The spec fraction falls from 0.514 to 0.278 for the
+same reason, while the honest fraction *rises*. Two denominators moving in
+opposite directions on the same data is what a badly chosen reference looks like.
+
+**The cap was chosen by looking at these cases, so it is de-biased.** Picking
+the budget on half the cases and scoring it on the other half, 200 times over:
+
+| | documented label | activation label |
+|---|---|---|
+| in-sample best | +0.0025 | +0.0080 |
+| **held out** | **+0.0018** [−0.0080, +0.0047] | **+0.0072** [+0.0005, +0.0124] |
+| selection bias | +0.0006 | +0.0007 |
+| budget picked | 50 (184/200), 100 (16/200) | 100 (184/200), 50 (16/200) |
+
+The bias is +0.0007, so the optimum is a real feature of the system rather than
+a fit to these 130 cases — 184 of 200 training halves pick the same budget. The
+de-biased credit fraction is **0.160** (0.0072 / 0.0451). Under the documented
+label the held-out interval straddles zero, which is the honest reading there.
+
+**This is not the published configuration**, and the scorer says so on every
+capped run. A reader of the model card gets the uncapped system. The capped
+figure answers a different question — how much of the gap the LM *could* account
+for if the tail were cut — and 0.16 is the answer to that one. The
+preregistered hypothesis survives both readings: 0.16 of the expressible range,
+on a Δ of 0.21, is not where a 4.5B-parameter LM's credit is supposed to be.
+
 ### What the real data already shows
 
 `google/cellgemma-e4b` is public, so the decoders are too. `decoders/norman/` is

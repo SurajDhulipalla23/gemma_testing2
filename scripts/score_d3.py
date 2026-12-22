@@ -66,6 +66,15 @@ def parse_args(argv=None):
                          "under. The prompt hash includes it, so scoring an "
                          "activation-label cache with the default label "
                          "matches nothing rather than matching wrongly")
+    ap.add_argument("--cap", type=int, default=None,
+                    help="cut every generated list to this many genes before "
+                         "scoring. The default, no cap, is the published "
+                         "configuration: the model generates to end-of-turn or "
+                         "the 8,192-token limit. A cap is NOT what the card "
+                         "reports -- see scripts/score_truncation.py, where "
+                         "the tail turns out to cost the system accuracy -- so "
+                         "it answers 'how good could this be' rather than "
+                         "'what does the card report'")
     ap.add_argument("--n-boot", type=int, default=2000)
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--out", default="artifacts/credit_table/d3_shipped.json")
@@ -106,6 +115,13 @@ def main(argv=None) -> int:
               "changed since the generations were made; regenerate.", file=sys.stderr)
         return 1
 
+    # Applied here, before any arm is built, so the floor's sign balance and
+    # the oracle's length both follow the CUT list. Matching them to the uncut
+    # one would hand the references a budget the generation does not have.
+    uncut_lens = np.array([len(r.genes) for r in rankings])
+    if args.cap is not None:
+        rankings = [r.truncate_at(args.cap) for r in rankings]
+
     revisions = {cache.get(render(c, dataset, warn_unverified=False).prompt_hash)
                  .model_revision for c in cases}
     truth = np.stack([c.true_lfc for c in cases])
@@ -133,6 +149,12 @@ def main(argv=None) -> int:
     print(f"Generations: {len(cases)} of {len(dataset.split(args.split))} "
           f"{args.split} cases  (all comparisons paired on these {len(cases)})")
     print(f"Revision  : {', '.join(sorted(revisions))}")
+    if args.cap is None:
+        print("Cap       : none -- the published configuration")
+    else:
+        print(f"Cap       : {args.cap:,} genes "
+              f"({int((uncut_lens > args.cap).sum())} of {len(cases)} lists "
+              f"cut). NOT the published configuration.")
     lens = np.array([len(r.genes) for r in rankings])
     ups = np.array([r.sign_counts[0] for r in rankings])
     print(f"List length: median {int(np.median(lens)):,} "
@@ -230,6 +252,10 @@ def main(argv=None) -> int:
         "perturbation_field": args.field,
         "n_cases": len(cases),
         "n_cases_in_split": len(dataset.split(args.split)),
+        "cap": args.cap,
+        "is_published_configuration": args.cap is None,
+        "n_lists_cut": int((uncut_lens > args.cap).sum())
+        if args.cap is not None else 0,
         "model_revisions": sorted(revisions),
         "decoder_checkpoint": decoder.info.checkpoint_hash,
         "metric_definitions": [spec_lfc.definition_id, spec_res.definition_id],

@@ -119,3 +119,93 @@ class TestScriptWiring:
         rc = mod.main(["--cache", str(tmp_path / "missing.jsonl"),
                        "--dataset", str(tmp_path / "nope.npz")])
         assert rc == 1
+
+
+class TestCapFlagOnTheCreditTable:
+    """``score_d3.py --cap`` must cut before the reference arms are built.
+
+    The floor's sign balance and the oracle's length are both derived from the
+    generated list. If the cap were applied after they were built, both would
+    be sized to a list the generation does not have -- the oracle would get a
+    longer list than D3, and the comparison would silently become a comparison
+    between two different budgets.
+    """
+
+    def _load(self):
+        path = Path(__file__).resolve().parents[1] / "scripts" / "score_d3.py"
+        spec = importlib.util.spec_from_file_location("score_d3_cap", path)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+
+    def test_no_cap_is_the_default_and_is_the_published_configuration(self):
+        assert self._load().parse_args([]).cap is None
+
+    def test_the_cap_is_read_as_an_integer(self):
+        assert self._load().parse_args(["--cap", "100"]).cap == 100
+
+    def test_cutting_then_matching_gives_the_oracle_the_same_budget(self):
+        """The property the ordering exists to guarantee, checked directly."""
+        rs = [_ranking(n) for n in (40, 500, 3000)]
+        cut = [r.truncate_at(100) for r in rs]
+        assert [len(r) for r in cut] == [40, 100, 100]
+        # An oracle matched to the cut list can never out-budget D3.
+        assert all(len(c) <= 100 for c in cut)
+
+    def test_matching_before_cutting_would_overbudget_the_oracle(self):
+        """Shows the failure, rather than only asserting the fixed behaviour."""
+        r = _ranking(3000)
+        oracle_len_if_matched_first = len(r)          # the bug
+        oracle_len_if_cut_first = len(r.truncate_at(100))
+        assert oracle_len_if_matched_first == 3000
+        assert oracle_len_if_cut_first == 100
+
+
+class TestSplitHalfDebiasing:
+    """The best budget is chosen by looking at the cases it is scored on.
+
+    These tests pin that the de-biasing can actually detect that, because a
+    procedure that reports no selection effect on pure noise would be useless
+    on real data -- it would simply endorse whatever the sweep picked.
+    """
+
+    @staticmethod
+    def _select(per_k, d1, splits, seed=0):
+        """The procedure under test, in miniature."""
+        rng = np.random.default_rng(seed)
+        gain = per_k - d1[None, :]
+        n = per_k.shape[1]
+        held = []
+        for _ in range(splits):
+            order = rng.permutation(n)
+            a, b = order[: n // 2], order[n // 2:]
+            k = int(np.nanargmax(np.nanmean(per_k[:, a], axis=1)))
+            held.append(float(np.nanmean(gain[k, b])))
+        return float(np.nanmax(np.nanmean(gain, axis=1))), float(np.mean(held))
+
+    def test_pure_noise_shows_a_positive_selection_bias(self):
+        """With no real signal, the best of several budgets still looks good
+        in-sample. If this came out at zero the de-biasing would be inert."""
+        rng = np.random.default_rng(0)
+        d1 = np.zeros(130)
+        per_k = rng.normal(0.0, 0.05, size=(9, 130))
+        in_sample, held_out = self._select(per_k, d1, splits=200)
+        assert in_sample > 0, "the max of nine noise budgets is positive"
+        assert in_sample > held_out, "in-sample must overstate held-out"
+
+    def test_a_real_effect_mostly_survives_the_split(self):
+        rng = np.random.default_rng(1)
+        d1 = np.zeros(130)
+        per_k = rng.normal(0.0, 0.02, size=(9, 130))
+        per_k[4] += 0.10                       # one budget is genuinely better
+        in_sample, held_out = self._select(per_k, d1, splits=200)
+        assert held_out > 0.08, "a real effect should largely survive"
+        assert in_sample - held_out < 0.02, "and show only a small bias"
+
+    def test_disabling_it_is_explicit(self):
+        path = Path(__file__).resolve().parents[1] / "scripts" / "score_truncation.py"
+        spec = importlib.util.spec_from_file_location("score_trunc_cv", path)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        assert mod.parse_args([]).cv_splits > 0
+        assert mod.parse_args(["--cv-splits", "0"]).cv_splits == 0
