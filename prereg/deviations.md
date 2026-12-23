@@ -1113,6 +1113,90 @@ question -- how much of the gap the LM could account for with the tail removed
 published delta of 0.21. The preregistered hypothesis survives both readings.
 The gap does not track the LM credit fraction under either.
 
+## 2026-12-22 -- Per-cell `Source:`, and the part of the card's prompt the release does not pin down
+
+**Spec:** Sec. 0 rule 4 and Phase 0 require matching the published metric and
+the reference condition exactly. `artifacts/credit_table/phase0_reproduction.json`
+records `gate_passed: false`: this harness reproduces the card's Norman baseline
+column (+0.5425 against 0.53 +/- 0.05) but not its CellGemma column (+0.4688
+against 0.74 +/- 0.02). Both rows share the adapter, panel, split and metric, so
+the discrepancy is in Stage-1 generation.
+
+**Deviation being closed.** The card conditions on **one control cell**: the
+`Source:` field is that cell's detected genes ranked by expression. Every
+generation in this project used a single *pooled* control profile --
+`source_ranking` was byte-identical across all 236 perturbations, so the prompt
+carried no cell-level variation at all. This is the largest known difference
+between the two prompts and the leading suspect for the gap.
+
+**What the released sample pins down, and what it does not.** The shipped
+`controls_sample.json` carries, for 100 real K562 control cells, both the raw
+`expression` vector and the released `prompt_sentence`, so the ranking rule is
+directly checkable. Checking it gave a clean answer and a hard limit:
+
+* The rule is top-1,000 by **descending expression over detected genes**. Zero
+  genes are dropped rather than padding the list.
+* The **head reproduces exactly**: median 21 genes of exact prefix agreement
+  (range 1-53), where expression values are distinct.
+* The **tail cannot**. Pooled over 20 released cells, **942 of the 1,000
+  positions** sit in a group of genes sharing one expression value -- every
+  single-count gene maps to the same CP10K+log1p number -- and the top-1,000 cut
+  falls *inside* the largest such group (median 92 of the 1,000 positions are
+  drawn from a boundary group of ~221 panel genes). Which of those genes appear,
+  and in what order, is decided entirely by tie-breaking.
+* The release's tie order is **not a function of the released data**. It is not
+  ascending gene index, not descending, not alphabetical, and is not explained
+  by mean expression or detection rate across the sample. Two released cells
+  share only 2 of 27 and 82 of their selected tie members, so it varies per
+  cell -- consistent with inheriting the storage order of a sparse matrix row,
+  which we are not given.
+
+So no setting reproduces a released sentence byte-for-byte, and this project
+does not claim to. `cgablate.data.percell.TIE_BREAK` applies one documented,
+deterministic rule (panel order within a tie, via a stable sort) and the
+dataset's `notes` records it.
+
+**What that costs, measured rather than asserted.** Our rendering of a given
+released cell shares **0.929** of its genes with the release's rendering of that
+*same* cell (median Jaccard over the 100 cells). Two **real** released control
+cells share only **0.529** with each other. The tie-break therefore perturbs ~7%
+of a list whose membership already varies by ~47% between cells: which cell a
+case draws matters roughly seven times more than how ties inside it are broken.
+
+**The rebuild.** `scripts/build_percell_sources.py` reads the GEO release,
+selects the 9,702 negative-control cells, normalises each (CP10K + log1p, the
+adapter's own transform), restricts to the 17,169-gene panel -- all of which are
+present in the GEO matrix -- and renders one Source list per case:
+
+| | before | after |
+|---|---|---|
+| distinct Source rankings across 236 cases | **1** | **236** |
+| Jaccard between two cases' Source lists | 1.000 (identical) | 0.433 |
+| Jaccard of each new Source vs the old pooled one | -- | 0.523 |
+
+A control cell is identified by parsing the guide rather than matching the
+prefix, so `NegCtrl1_FOXA1` -- which carries a real perturbation in its other
+half -- is excluded; the prefix match that looks equivalent would have
+contaminated every Source list with perturbed cells. Cells are assigned by
+`sha256(seed|case_id)` and not by the builtin `hash()`, which is salted per
+process: a rebuild tomorrow would otherwise reassign every cell and invalidate a
+cache that cost over a day of GPU time. `TestChooseCell` spawns a fresh
+interpreter to pin that, since a single-process test cannot see it.
+
+**Status.** The 130-case pass under per-cell Source is running. Until it lands,
+the Phase 0 gate stays open and every figure in `RESULTS.md` continues to
+describe this harness's reproduction rather than the published system.
+
+**Prediction, recorded before the result.** The pooled profile shares 0.685 of
+its top-1,000 with a released cell, while two released cells share 0.529 with
+each other -- so the pooled profile sits *closer to a typical control cell than
+two control cells sit to each other*. If the LM were sensitive enough to the
+Source field for this to explain a 0.27 Pearson shortfall, its predictions
+would also swing wildly with the choice of control cell, and the card's
++/- 0.02 on Norman says they do not. The expectation is therefore that per-cell
+Source moves D3 by well under 0.05 and does **not** clear the gate. Recording it
+here so the result cannot be rationalised either way after the fact.
+
 ```
 ## YYYY-MM-DD — <one-line summary>
 
