@@ -87,11 +87,46 @@ below it. No definition does both, and none puts this generation above this
 baseline by the published margin in any configuration. **So the shortfall is not
 a scoring artefact: it is in Stage-1 generation.**
 
+**The third candidate, the `Mean Global prediction:` field, is checkable against
+the release and passes.** No release file states a full prompt, but the field is
+built from `decoders/norman/mean_delta_global.json`, which the release does ship
+(`scripts/audit_mean_global.py`):
+
+| check | result |
+|---|---|
+| released mean shift reproduced on the panel | **exact**, 100% coverage, max \|difference\| 0.0 |
+| prompt's mean shift vs the scored arms' | **identical**, max \|difference\| 0.0, both datasets |
+| field shape | unsigned profile list, as the card's `build_prompt` defines it |
+
+The second row is the one worth having. The prompt renders this field from
+`case.mean_shift_lfc` while every scored arm calls
+`decoder.released_mean_shift(panel)` — two code paths to one quantity, through
+an npz round-trip that has silently dropped a field in this project before. Had
+they diverged, the model would have been told one baseline and scored against
+another, and the result would have read as a model finding.
+
+**That audit did turn up a defect, though not in the field's contents.** Under
+the card's structure `Source:` is per-cell and `Mean Global prediction:` is
+dataset-wide, so the two should differ by roughly the cell-to-cell spread. They
+did not, in every pass before 2026-12-24:
+
+| rendering | median Jaccard, `Mean Global` vs `Source` |
+|---|---|
+| pooled (every pass before 2026-12-24) | **0.9175** — near-duplicate |
+| per-cell | 0.5175 — matches the 0.529 between two real control cells |
+
+With one pooled control profile both fields are `top_genes` of the *same vector*,
+separated only by a mean shift of median magnitude 0.0018 — so the pooled prompt
+handed the model the same list twice. **This means the per-cell rebuild fixed two
+things, not one:** it varied the cell state *and* restored the distinction
+between the prompt's two gene-list fields. D3 still moved by only −0.005, which
+makes the negative result stronger rather than weaker.
+
 The card's 0.74 also sits almost exactly at this decoder's oracle ceiling at
 k=4,000 (+0.7450), which a near-oracle 4,000-gene list would be needed to reach
 — and the generations here look nothing like that. What remains untested is the
-`Mean Global prediction:` field, the sampling protocol (temperature 0.7, one
-sample per case), and P5, the format control.
+sampling protocol (temperature 0.7, one sample per case) and P5, the format
+control.
 
 Every *headline* figure below is reported from the **pooled** pass, which is the
 configuration the activation, label-contrast, truncation and D2 arms were all
@@ -102,6 +137,13 @@ documented prompt, so this is worth stating rather than leaving implicit — the
 pooled figures stand because the two configurations agree to within 0.005
 Pearson, not because pooled is the better reference. The one place the choice
 does change a conclusion is flagged in §3.
+
+State the cost of that choice plainly: the pooled pass carries the field
+redundancy described above, so every headline figure below was produced from a
+prompt whose two gene-list fields overlapped at 0.92 rather than ~0.53. The
+per-cell pass is free of it and agrees to within 0.005 on every arm it was run
+on — which is the evidence that the redundancy does not reach the conclusions,
+and the reason the pooled numbers are still the ones reported.
 
 **Consequence, stated plainly: everything below decomposes credit for *this
 harness's reproduction* of CellGemma, not for the published system.** The
@@ -430,13 +472,16 @@ Ordered by how much they threaten the result, not by cost:
 1. **Clearing the Phase 0 gate.** D3 is 0.27 Pearson below the published figure.
    If a corrected prompt recovers the card's 0.74, every arm here is
    re-measuring a system that was misconfigured, and §2's fraction is void. This
-   is still the one that matters, but its two leading candidates are now spent.
-   A genuine per-cell `Source:` ranking moves D3 by −0.005, and no metric
-   definition among 136 reproduces the published pair (§0). The live candidates
-   are the `Mean Global prediction:` field (P1/P2), the sampling protocol
-   (temperature 0.7, one sample per case — greedy decoding or best-of-n is
-   untested), and a Stage-1 difference not visible in the prompt at all, such as
-   a different checkpoint or a post-processing step the card does not document.
+   is still the one that matters, but its three leading candidates are now
+   spent. A genuine per-cell `Source:` ranking moves D3 by −0.005; no metric
+   definition among 136 reproduces the published pair; and the
+   `Mean Global prediction:` field reproduces the released deltas exactly, with
+   the prompt and the scored arms provably using the same mean shift (§0). What
+   is left is the sampling protocol — temperature 0.7 with one sample per case,
+   where greedy decoding and best-of-n are both untested — and a Stage-1
+   difference not visible in the prompt at all, such as a different checkpoint
+   or an undocumented post-processing step. Each remaining candidate costs a
+   ~49 h generation pass, so the cheap checks are now exhausted.
 2. **A retrained oracle decoder (D7 as specified).** A higher ceiling lowers
    every credit fraction. The current ceiling is the released checkpoint's, not
    the architecture's.
@@ -512,6 +557,7 @@ template:
   `d3_shipped_percell130.json`, `d3_shipped_percell130_k100.json`,
   `truncation_percell130.json`, `source_contrast.json`,
   `source_contrast_k100.json`, `metric_audit.json`,
-  `metric_audit_activation.json`, `metric_audit_percell.json`.
-- 378 tests. Every deviation from `spec.md` is dated in
+  `metric_audit_activation.json`, `metric_audit_percell.json`,
+  `mean_global_audit.json`.
+- 396 tests. Every deviation from `spec.md` is dated in
   [`prereg/deviations.md`](prereg/deviations.md).

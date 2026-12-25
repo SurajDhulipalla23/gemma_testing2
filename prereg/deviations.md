@@ -1323,6 +1323,70 @@ difference not visible in the prompt at all. Every figure in `RESULTS.md`
 continues to describe this harness's reproduction rather than the published
 system.
 
+## 2026-12-24 -- The Mean Global field checks out; the pooled prompt carried the same list twice
+
+**Spec:** Sec. 0 rule 4 and Phase 0 require the reference condition to match the
+card's. Two of the three candidate explanations for the open Phase 0 gate were
+already spent (cell state, -0.005; metric definition, 0 of 136). The third was
+the prompt's second gene-list field, `Mean Global prediction:`, which no release
+file states verbatim.
+
+**What the release does pin.** `decoders/norman/mean_delta_global.json` ships the
+dataset-wide per-gene deltas the field is built from, so three things are
+checkable without any generation (`scripts/audit_mean_global.py`):
+
+| check | result |
+|---|---|
+| released mean shift reproduced on the panel | exact; 100% coverage of 17,169 genes, max abs difference 0.0 |
+| the prompt's mean shift vs the scored arms' | identical; max abs difference 0.0, both datasets |
+| field shape | unsigned profile list, per the card's own `build_prompt` |
+
+The second row is the one worth having and the reason the script is a gate
+rather than a note. The prompt renders the field from `case.mean_shift_lfc`;
+every scored arm calls `decoder.released_mean_shift(panel)`. Those are two code
+paths to one quantity, travelling through an npz round-trip that has silently
+dropped a field in this project before (the `notes` regression). Had they
+diverged, the model would have been told one baseline and scored against
+another, and the discrepancy would have presented as a model result. A test
+tampers with a dataset's `mean_shift_lfc` and asserts the audit exits non-zero,
+so the check cannot rot into a no-op.
+
+**What the audit found instead: a structural defect in every pooled prompt.**
+Under the card's structure `Source:` is per-cell and `Mean Global prediction:`
+is dataset-wide, so the two fields should differ by roughly the cell-to-cell
+spread -- two released control cells share 0.529 of their top-1,000.
+
+| rendering | median Jaccard, Mean Global vs Source |
+|---|---|
+| pooled (every pass before today) | **0.9175** |
+| per-cell | 0.5175 |
+
+With one pooled control profile, both fields are `top_genes` of the *same
+vector*, separated only by a mean shift whose median magnitude is 0.0018. The
+pooled prompt therefore handed the model the same list twice, in two fields the
+preamble describes as different things. This is independent of the cell-state
+question: it is a defect in the relationship between the fields, not in either
+field's contents, and neither field is individually wrong.
+
+**Consequence, and it cuts in the project's favour.** The per-cell rebuild of
+2026-12-22 fixed *two* things rather than one -- it varied the cell state and it
+restored the distinction between the two gene-list fields -- and D3 still moved
+by only -0.005 [-0.0254, +0.0153]. The earlier entry's conclusion is therefore
+stronger than it was stated to be, not weaker.
+
+It also means every headline figure in `RESULTS.md` comes from a prompt carrying
+this redundancy, which Sec. 0 now says in place rather than leaving implicit.
+The pooled numbers remain the reported ones because the per-cell pass, which is
+free of the defect, agrees with them to within 0.005 on every arm it was run
+on -- that agreement is the evidence, not an assumption that the defect was
+harmless.
+
+**Status.** Three candidate explanations spent, the cheap ones exhausted. What
+remains is the sampling protocol (temperature 0.7, one sample per case; greedy
+and best-of-n untested) and a Stage-1 difference not visible in the prompt at
+all, such as a different checkpoint or an undocumented post-processing step.
+Each costs a ~49 h generation pass. The Phase 0 gate stays open.
+
 ```
 ## YYYY-MM-DD — <one-line summary>
 

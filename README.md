@@ -11,7 +11,8 @@ A credit-decomposition harness for two-stage cell models.
 > credit for *this reproduction*, not for the published system. Two suspects for
 > that gap have since been tested and ruled out: a genuine per-cell `Source:`
 > pass moves D3 by −0.005, to +0.4640, and none of 136 metric definitions
-> reproduces the card's pair of numbers.
+> reproduces the card's pair of numbers. The third, the `Mean Global prediction:`
+> field, reproduces the released deltas exactly.
 
 When a fitted, dataset-specific decoder sits downstream of a frozen generative
 model, the reported metric is computed on **the decoder's** output. A good
@@ -444,6 +445,47 @@ row's own level. The project's reported per-case orientation was never affected
 but the `per_gene` cells were, and they are now correctly undefined: D1 predicts
 one vector for every perturbation, so no gene varies across them and **the
 card's baseline column cannot be a per-gene correlation at all**.
+
+### The Mean Global field: faithful, but the pooled prompt said it twice
+
+No release file states a full prompt, so the second gene-list field cannot be
+diffed directly. What the release *does* ship is the mean shift the field is
+built from, which makes three things checkable without generating anything:
+
+```bash
+python scripts/audit_mean_global.py
+```
+
+| check | result |
+|---|---|
+| released mean shift reproduced on the panel | **exact** — 100% of 17,169 genes, max \|difference\| 0.0 |
+| prompt's mean shift vs the scored arms' | **identical** — max \|difference\| 0.0 |
+| field shape | unsigned profile list, per the card's `build_prompt` |
+
+The middle row is why this is a gate and not a note. The prompt renders the
+field from `case.mean_shift_lfc`; the arms call
+`decoder.released_mean_shift(panel)`. Two code paths, one quantity, through an
+npz round-trip that has silently dropped a field here before — and a divergence
+would have meant telling the model one baseline and scoring it against another.
+A test tampers with a dataset and asserts the audit exits non-zero.
+
+**What it found instead was a defect in every pooled prompt.** `Source:` is
+meant to be per-cell and `Mean Global prediction:` dataset-wide, so the two
+should differ by about the cell-to-cell spread:
+
+| rendering | median Jaccard, `Mean Global` vs `Source` |
+|---|---|
+| pooled | **0.9175** |
+| per-cell | 0.5175 (two real control cells: 0.529) |
+
+With one pooled control profile both fields are `top_genes` of the *same
+vector*, separated only by a mean shift of median magnitude 0.0018 — the prompt
+handed the model the same list twice, in two fields the preamble describes as
+different things. Neither field is individually wrong; their relationship was.
+
+This cuts in the project's favour: the per-cell rebuild fixed **two** things, not
+one, and D3 still moved by only −0.005. The earlier negative result is stronger
+than it was stated to be.
 
 ### The CRISPRa field label, and the one bit of direction in the prompt
 
