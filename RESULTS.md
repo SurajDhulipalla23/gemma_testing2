@@ -55,6 +55,38 @@ agree on *which* cases only 88 times out of 130. So the model's output moved
 substantially and the score did not — the variation Source induces is
 orthogonal to the metric, not absent.
 
+**The second candidate — a metric mismatch — is also ruled out, and it was the
+one the spec feared most.** Standing rule 4 and §13 both name a metric
+definition mismatch as the project's most dangerous silent failure, so rather
+than assume this harness's definition is the card's, every definition was tried
+(`scripts/audit_metric.py`, `artifacts/credit_table/metric_audit.json`). The
+sweep crosses six axes — the three §0 rule 4 names (delta definition, gene set,
+normalisation) and three it does not (Pearson vs Spearman, per-perturbation vs
+per-gene vs pooled, mean vs median) — for 152 rows, 76 distinct after the
+provably inert normalisation axis, 136 of them well defined.
+
+| | result |
+|---|---|
+| definitions reproducing **both** card numbers | **0 of 136** |
+| largest system-over-baseline gap available | **+0.0970** (knockdown) |
+| the same, activation pass / per-cell pass | +0.1083 / +0.0489 |
+| the card's published gap | **+0.21** |
+
+The constraint that makes this decisive is that the card's two numbers pin each
+other. Each is individually reachable — but not together:
+
+| definition | baseline | system |
+|---|---|---|
+| delta / all genes / per-case / mean | **+0.5425** ✓ matches card | +0.4688 ✗ |
+| delta / true top-100 / per-case / median | +0.7618 ✗ | **+0.7408** ✓ matches card |
+
+Under the definition that puts the system at the card's 0.74, the mean-shift
+baseline is dragged to 0.76 — *above* it, and the published gap vanishes. Under
+the definition that puts the baseline at the card's 0.53, the system sits 0.08
+below it. No definition does both, and none puts this generation above this
+baseline by the published margin in any configuration. **So the shortfall is not
+a scoring artefact: it is in Stage-1 generation.**
+
 The card's 0.74 also sits almost exactly at this decoder's oracle ceiling at
 k=4,000 (+0.7450), which a near-oracle 4,000-gene list would be needed to reach
 — and the generations here look nothing like that. What remains untested is the
@@ -398,13 +430,13 @@ Ordered by how much they threaten the result, not by cost:
 1. **Clearing the Phase 0 gate.** D3 is 0.27 Pearson below the published figure.
    If a corrected prompt recovers the card's 0.74, every arm here is
    re-measuring a system that was misconfigured, and §2's fraction is void. This
-   is still the one that matters, but the leading candidate is now spent: a
-   genuine per-cell `Source:` ranking moves D3 by −0.005 (§0). The live
-   candidates are the `Mean Global prediction:` field, the sampling protocol,
-   and a metric definition that differs from the card's in a way the baseline
-   row would not expose — the baseline reproducing inside its error bar
-   constrains that last one but does not eliminate it, since the two rows share
-   the metric but not the prediction's dynamic range.
+   is still the one that matters, but its two leading candidates are now spent.
+   A genuine per-cell `Source:` ranking moves D3 by −0.005, and no metric
+   definition among 136 reproduces the published pair (§0). The live candidates
+   are the `Mean Global prediction:` field (P1/P2), the sampling protocol
+   (temperature 0.7, one sample per case — greedy decoding or best-of-n is
+   untested), and a Stage-1 difference not visible in the prompt at all, such as
+   a different checkpoint or a post-processing step the card does not document.
 2. **A retrained oracle decoder (D7 as specified).** A higher ceiling lowers
    every credit fraction. The current ceiling is the released checkpoint's, not
    the architecture's.
@@ -479,6 +511,7 @@ template:
   `label_contrast.json`, `phase1_shipped.json`, `phase0_reproduction.json`,
   `d3_shipped_percell130.json`, `d3_shipped_percell130_k100.json`,
   `truncation_percell130.json`, `source_contrast.json`,
-  `source_contrast_k100.json`.
-- 353 tests. Every deviation from `spec.md` is dated in
+  `source_contrast_k100.json`, `metric_audit.json`,
+  `metric_audit_activation.json`, `metric_audit_percell.json`.
+- 378 tests. Every deviation from `spec.md` is dated in
   [`prereg/deviations.md`](prereg/deviations.md).

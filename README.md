@@ -8,9 +8,10 @@ A credit-decomposition harness for two-stage cell models.
 > front that the Phase 0 reproduction gate has **not** cleared — this harness
 > reproduces the card's baseline column (+0.5425 vs 0.53 ± 0.05) but not its
 > CellGemma column (+0.4688 vs 0.74 ± 0.02) — so everything here decomposes
-> credit for *this reproduction*, not for the published system. The leading
-> suspect for that gap has since been tested and ruled out: a genuine per-cell
-> `Source:` pass moves D3 by −0.005, to +0.4640.
+> credit for *this reproduction*, not for the published system. Two suspects for
+> that gap have since been tested and ruled out: a genuine per-cell `Source:`
+> pass moves D3 by −0.005, to +0.4640, and none of 136 metric definitions
+> reproduces the card's pair of numbers.
 
 When a fitted, dataset-specific decoder sits downstream of a frozen generative
 model, the reported metric is computed on **the decoder's** output. A good
@@ -399,6 +400,50 @@ LM rewrites most of its list when the cell changes, and none of that reaches the
 metric. Sign agreement on shared genes is 0.987 — membership moves, direction
 does not. The cell-state channel is therefore ruled out as the cause of the
 Phase 0 shortfall.
+
+### Is the gap a metric mismatch? No — and the two card numbers rule each other out
+
+`spec.md` calls a metric definition mismatch "the most dangerous silent failure
+in the project", so before spending another 49 h of generation on a prompt
+field, every definition was tried against the predictions already in hand:
+
+```bash
+python scripts/audit_metric.py
+```
+
+Six axes — the three standing rule 4 names (delta definition, gene set,
+normalisation) and three it does not (Pearson vs Spearman; per-perturbation vs
+per-gene vs pooled; mean vs median) — give 152 rows, 76 distinct once the
+provably inert normalisation axis is collapsed, 136 well defined.
+
+**Nothing reproduces the card.** The largest system-over-baseline gap any
+definition can produce is **+0.0970** (+0.1083 on the activation pass, +0.0489
+on the per-cell pass) against the card's published **+0.21**. What makes this
+decisive rather than merely unsuccessful is that the card's two numbers
+constrain each other, and each is reachable alone:
+
+| definition | baseline | system |
+|---|---|---|
+| delta / all genes / per-case / mean | **+0.5425** ← the card's 0.53 | +0.4688 |
+| delta / true top-100 / per-case / median | +0.7618 | **+0.7408** ← the card's 0.74 |
+
+Restricting to each perturbation's own strongest DE genes does lift the system
+to 0.74 — and lifts the mean-shift baseline to 0.76 along with it, so the gap
+inverts. There is no definition where one row lands and the other does not
+follow.
+
+Two notes on the implementation, since a negative result is only as good as the
+search behind it. The `normalization` axis is *provably* inert — Pearson is
+affine-invariant and ranks are monotone-invariant — so the script prints the
+largest deviation across it as a self-check; it reads 4.4e-16. Getting there
+exposed a real bug: `mean()` over a strided view is not bit-exact, so a row that
+is genuinely constant centres to ~1e-16 rather than 0.0, and an exact-zero
+guard scored that residue as signal. Degeneracy is now judged relative to each
+row's own level. The project's reported per-case orientation was never affected
+— all 130 rows of every arm have spread/level ≈ 1.0, nowhere near the boundary —
+but the `per_gene` cells were, and they are now correctly undefined: D1 predicts
+one vector for every perturbation, so no gene varies across them and **the
+card's baseline column cannot be a per-gene correlation at all**.
 
 ### The CRISPRa field label, and the one bit of direction in the prompt
 

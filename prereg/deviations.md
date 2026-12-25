@@ -1239,6 +1239,90 @@ remains the reported reference condition for every other arm, since re-running
 the activation, label-contrast, truncation and D2 family on per-cell prompts
 would cost ~50 h each and the two configurations agree to within 0.005.
 
+## 2026-12-24 -- No metric definition reproduces the card's Norman pair
+
+**Spec:** Sec. 0 rule 4 ("match the published metric exactly -- same delta
+definition, same gene set, same normalization") and Sec. 13, which lists
+"metric definition mismatch with model card" as *the most dangerous silent
+failure in the project*. The Phase 0 gate is open: this harness reproduces the
+card's Norman baseline column (+0.5425 against 0.53 +/- 0.05) but not its
+CellGemma column (+0.4688 against 0.74 +/- 0.02).
+
+**What was done.** Rather than assume this project's definition is the card's,
+`scripts/audit_metric.py` applies every definition in a six-axis grid to the
+predictions already cached, and asks which -- if any -- puts the baseline inside
+0.53 +/- 0.05 *and* the system inside 0.74 +/- 0.02, the card's own error bars.
+The axes are the three the spec names (delta definition, via a `delta` /
+`expression` space; gene set, over all / non-zero-truth / top-k by true,
+predicted and union magnitude; normalisation) and three it does not but which
+papers vary silently under the one word "Pearson": the statistic (Pearson or
+Spearman), the orientation (per perturbation across genes, per gene across
+perturbations, or one pooled correlation), and the aggregation (mean or median).
+152 rows, 76 distinct once the inert normalisation axis is collapsed, 136 well
+defined.
+
+**Result: nothing reproduces the card, on any of the three generation passes.**
+
+| | knockdown | activation | per-cell Source |
+|---|---|---|---|
+| definitions reproducing both card numbers | 0 of 136 | 0 of 136 | 0 of 136 |
+| largest system-over-baseline gap available | +0.0970 | +0.1083 | +0.0489 |
+| the card's published gap | +0.21 | +0.21 | +0.21 |
+
+**Why this is decisive and not merely unsuccessful.** The card's two numbers pin
+each other, and each is individually reachable under a *different* definition:
+
+```
+delta / all genes      / per_case / mean    -> baseline +0.5425  system +0.4688
+delta / true top-100   / per_case / median  -> baseline +0.7618  system +0.7408
+```
+
+Restricting to each perturbation's own strongest DE genes does lift the system
+to the card's figure -- and lifts the mean-shift baseline to +0.7618 with it, so
+the published gap inverts. There is no definition under which one row lands and
+the other does not follow. The shortfall is therefore in Stage-1 generation, not
+in scoring.
+
+**A bug found by a self-check, and its blast radius.** The `normalization` axis
+is *provably* inert: Pearson is affine-invariant and ranks are
+monotone-invariant, so z-scoring before correlating cannot change a result. The
+script asserts this and prints the largest deviation across the axis. It first
+read 8.6e-3, which is 13 orders of magnitude too large.
+
+The cause was not the normalisation. `mean()` over a strided view is not
+bit-exact, so a row that is *genuinely constant* centres to residue of order
+1e-16 instead of exactly 0.0, and a guard that tested `denominator == 0` let
+that residue through and correlated it as though it were signal. Z-scoring
+changed which rows survived the guard, which is how the discrepancy surfaced.
+Degeneracy is now judged relative to each row's own level rather than against
+exact zero, and the deviation reads 4.4e-16.
+
+Scope of the bug, checked rather than assumed: **the project's reported numbers
+are unaffected.** It can only bite a row with no variance, and in the per-case
+orientation this project reports, all 130 rows of all four arms have
+spread/level ~ 1.0 -- the minimum over every arm is 0.94, nowhere near a
+boundary at ~3e-11. `cgablate.eval.metrics.pearson` carries the same exact-zero
+guard and is left as it is for that reason; it is noted here rather than changed
+so the next person to add an orientation knows what to watch for.
+
+What the fix *did* change is the `per_gene` cells, which now read as undefined
+instead of a spurious 0.000000 -- and that turns out to be a finding rather than
+a nuisance. D1 predicts one identical vector for every perturbation, so under a
+per-gene orientation no gene varies across perturbations and the correlation is
+undefined for all 17,169 of them. **The card's baseline column cannot be a
+per-gene correlation at all**, which eliminates that whole orientation on
+definitional rather than numerical grounds. All 16 such rows are set aside from
+the verdict and the count is printed.
+
+**Consequence.** Two of the three leading explanations for the Phase 0 shortfall
+are now spent: cell state (2026-12-22 entry, -0.005) and the metric definition
+(this entry, 0 of 136). The live candidates are the `Mean Global prediction:`
+field (P1/P2), the sampling protocol -- temperature 0.7 with one sample per
+case, where greedy decoding and best-of-n are both untested -- and a Stage-1
+difference not visible in the prompt at all. Every figure in `RESULTS.md`
+continues to describe this harness's reproduction rather than the published
+system.
+
 ```
 ## YYYY-MM-DD — <one-line summary>
 
