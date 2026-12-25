@@ -8,7 +8,9 @@ A credit-decomposition harness for two-stage cell models.
 > front that the Phase 0 reproduction gate has **not** cleared — this harness
 > reproduces the card's baseline column (+0.5425 vs 0.53 ± 0.05) but not its
 > CellGemma column (+0.4688 vs 0.74 ± 0.02) — so everything here decomposes
-> credit for *this reproduction*, not for the published system.
+> credit for *this reproduction*, not for the published system. The leading
+> suspect for that gap has since been tested and ruled out: a genuine per-cell
+> `Source:` pass moves D3 by −0.005, to +0.4640.
 
 When a fitted, dataset-specific decoder sits downstream of a frozen generative
 model, the reported metric is computed on **the decoder's** output. A good
@@ -372,11 +374,31 @@ pooled-scale ctrl is nearer what this decoder was fitted against, consistent
 with the release's own division of labour: a per-cell prompt field, a
 per-dataset decoder fitted against aggregated targets.
 
-**Not resolved:** no pass has used a genuine per-cell `Source:` ranking, which
-needs a fresh ~14 h generation pass because every prompt hash changes with it.
-The overlap figures bound the expected effect — such a pass would differ from
-this one about as much as two released control cells differ from each other —
-without measuring it.
+**Now resolved, and the bound above held.** A genuine per-cell `Source:` pass was
+generated — 9,702 GEO negative-control cells, one assigned per case, 130 cases,
+49.2 h — and scored against the pooled pass on the same cases:
+
+```bash
+python scripts/build_percell_sources.py     # the dataset
+python scripts/score_source.py              # the paired contrast
+```
+
+| | pooled `Source:` | per-cell `Source:` |
+|---|---|---|
+| distinct Source lists over 130 cases | 1 | 130 |
+| D3 | +0.4688 | **+0.4640** |
+| D3 − D1 | −0.0737 [−0.1052, −0.0376] | −0.0785 [−0.1046, −0.0493] |
+
+`D3(per-cell) − D3(pooled) = −0.0048 [−0.0254, +0.0153]`, p = 0.64. The
+prediction recorded in [`prereg/deviations.md`](prereg/deviations.md) before the
+pass was scored — "well under 0.05, and does not clear the gate" — held.
+
+The informative part is that **the change propagated**: the two prompts share
+0.521 of their `Source:` genes and the generations share only **0.285**, so the
+LM rewrites most of its list when the cell changes, and none of that reaches the
+metric. Sign agreement on shared genes is 0.987 — membership moves, direction
+does not. The cell-state channel is therefore ruled out as the cause of the
+Phase 0 shortfall.
 
 ### The CRISPRa field label, and the one bit of direction in the prompt
 

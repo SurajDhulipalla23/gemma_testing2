@@ -21,7 +21,8 @@ records `gate_passed: false`. Specifically:
 | | model card | this harness | |
 |---|---|---|---|
 | Norman, both genes seen — **baseline** | 0.53 ± 0.05 | **+0.5425** | reproduces |
-| Norman, both genes seen — **CellGemma** | 0.74 ± 0.02 | **+0.4688** | **does not reproduce** |
+| Norman, both genes seen — **CellGemma**, pooled `Source:` | 0.74 ± 0.02 | **+0.4688** | **does not reproduce** |
+| Norman, both genes seen — **CellGemma**, per-cell `Source:` | 0.74 ± 0.02 | **+0.4640** | **does not reproduce** |
 
 The baseline column reproduces inside the card's own error bar, which is
 evidence that the dataset adapter, the gene panel, the split and the metric
@@ -29,13 +30,46 @@ definition are right — those are shared by both rows. The CellGemma row is
 0.27 Pearson below the published figure, and the discrepancy is therefore in
 the Stage-1 generation, not in the scoring.
 
-At least one known prompt difference is large enough to matter: the `Source:`
-field should carry a *per-cell* expression ranking, and this project used a
-pooled control profile throughout because a genuine per-cell pass costs a fresh
-~14 h of generation. The card's 0.74 also happens to sit almost exactly at this
-decoder's oracle ceiling at k=4,000 (+0.7450), which a near-oracle 4,000-gene
-list would be needed to reach — and the generations here look nothing like
-that.
+**The leading candidate for that discrepancy has now been tested and ruled
+out.** The `Source:` field should carry a *per-cell* expression ranking, and
+every number in this project before 2026-12-24 used one pooled control profile
+for all cases, because the released sample ships no Norman control cells. A
+second full pass was generated with `Source:` rendered from a real negative
+control cell per case, drawn from the GEO release — 130 cases, 49.2 h of
+generation, the same label, the same decoder, the same metric
+(`scripts/score_source.py`, `artifacts/credit_table/source_contrast.json`):
+
+```
+D3(per-cell Source) − D3(pooled Source) = −0.0048 [−0.0254, +0.0153], p = 0.64
+```
+
+A prediction was recorded in [`prereg/deviations.md`](prereg/deviations.md)
+*before* that pass was scored — "well under 0.05, and does not clear the gate" —
+and it held, in the direction of slightly *worse* rather than better.
+
+The check that makes this informative rather than null is that **the change
+propagated**. It was not a no-op the model ignored: the two prompts share only
+0.521 of their `Source:` genes, the generations that came back share only 0.285
+(Jaccard, median), and while 48 of 130 cases hit the token cap under both, they
+agree on *which* cases only 88 times out of 130. So the model's output moved
+substantially and the score did not — the variation Source induces is
+orthogonal to the metric, not absent.
+
+The card's 0.74 also sits almost exactly at this decoder's oracle ceiling at
+k=4,000 (+0.7450), which a near-oracle 4,000-gene list would be needed to reach
+— and the generations here look nothing like that. What remains untested is the
+`Mean Global prediction:` field, the sampling protocol (temperature 0.7, one
+sample per case), and P5, the format control.
+
+Every *headline* figure below is reported from the **pooled** pass, which is the
+configuration the activation, label-contrast, truncation and D2 arms were all
+measured under; re-running that family on per-cell prompts would cost another
+~50 h per arm. Per-cell rows appear in §2 and §3, labelled, as robustness checks
+on the pooled ones. The per-cell pass is the nearer of the two to the card's
+documented prompt, so this is worth stating rather than leaving implicit — the
+pooled figures stand because the two configurations agree to within 0.005
+Pearson, not because pooled is the better reference. The one place the choice
+does change a conclusion is flagged in §3.
 
 **Consequence, stated plainly: everything below decomposes credit for *this
 harness's reproduction* of CellGemma, not for the published system.** The
@@ -100,9 +134,17 @@ LM credit fraction = (D3 − D2) / (D7 − D2)
 | configuration | D2 floor | D3 system | D7 ceiling | **credit fraction** |
 |---|---|---|---|---|
 | **published** (knockdown, no cap) | +0.4138 | +0.4688 | +0.6756 | **0.210** |
+| per-cell `Source:`, no cap | +0.4138 | +0.4640 | +0.6699 | 0.196 |
 | activation label, no cap | +0.4138 | +0.4973 | +0.6465 | 0.359 |
 | knockdown, 100-gene cap | +0.4973 | +0.5413 | +0.5881 | 0.484 |
+| per-cell `Source:`, 100-gene cap | +0.4973 | +0.5348 | +0.5872 | 0.417 |
 | **best** (activation, 100-gene cap) | +0.4973 | +0.5504 | +0.5876 | **0.588** |
+
+The per-cell rows are the robustness check on this table rather than part of its
+argument: the nearest-to-card prompt gives 0.196 against the published
+configuration's 0.210, a difference well inside the spread the *other* knobs
+produce (0.196 → 0.588 across labels and budgets). Which prompt variant is used
+is not what the credit fraction is sensitive to.
 
 Published configuration, paired over the same 130 perturbations, 2,000
 bootstrap resamples over perturbations:
@@ -160,14 +202,14 @@ looks like. **Quote the D2 figure.**
 cases rescored — the counterfactual a lower cap imposes, applied within case
 (`scripts/score_truncation.py`):
 
-| cap *k* | D3 knockdown | D3 activation | D7 at *k* |
-|---|---|---|---|
-| 25 | +0.5416 | +0.5412 | +0.5362 |
-| 50 | +0.5449 | +0.5468 | +0.5458 |
-| **100** | +0.5413 | **+0.5504** | +0.5881 |
-| 200 | +0.5008 | +0.5200 | +0.6130 |
-| 400 | +0.4672 | +0.4989 | +0.6167 |
-| full | +0.4688 | +0.4973 | +0.6756 |
+| cap *k* | D3 knockdown | D3 activation | D3 per-cell `Source:` | D7 at *k* |
+|---|---|---|---|---|
+| 25 | +0.5416 | +0.5412 | +0.5411 | +0.5362 |
+| **50** | +0.5449 | +0.5468 | **+0.5425** | +0.5458 |
+| **100** | +0.5413 | **+0.5504** | +0.5348 | +0.5881 |
+| 200 | +0.5008 | +0.5200 | +0.4937 | +0.6130 |
+| 400 | +0.4672 | +0.4989 | +0.4625 | +0.6167 |
+| full | +0.4688 | +0.4973 | +0.4640 | +0.6756 |
 
 **The LM's output is informative for roughly its first 50–100 genes and actively
 harmful after that.** Cutting to 100 beats the uncut list by +0.0725 [+0.0400,
@@ -183,12 +225,29 @@ not excess information**.
 The best budget is selected by reading this curve, so it is de-biased by
 choosing *k* on half the cases and scoring on the other half, 200 times: held
 out +0.0072 [+0.0005, +0.0124] against an in-sample +0.0080, a selection bias of
-+0.0007, with 184 of 200 training halves picking the same budget. The optimum is
-a property of the system, not a fit to these cases.
++0.0007, with 184 of 200 training halves picking the same budget. The optimum's
+*location* is therefore a property of the system rather than a fit to these
+cases; whether there is a measurable *gain* at it is the weaker claim, and the
+per-cell pass below is where it fails.
 
 **The 8,192-token cap is therefore propping the published number up, not
 depressing it.** 48 of 130 knockdown generations ran into it, and the system
 would score lower with a larger budget.
+
+**The curve replicates on the per-cell `Source:` pass, but one part of the
+reading does not.** The shape is the same and the optimum sits in the same
+place — 199 of 200 training halves pick k=50 — but at that optimum the per-cell
+pass scores +0.5425 against a D1 of +0.5425: a difference of **+0.0001
+[−0.0014, +0.0017]**, Holm-adjusted p = 0.92, retained. Under the pooled prompt
+the best budget beat D1 by +0.0025 (adjusted p = 0.037, rejected). So the one
+configuration in which the LM's ranking looked like it *helped* — its own best
+truncation, against no ranking at all — does not survive a change to the
+prompt's `Source:` block that leaves the conclusion elsewhere untouched. An
+effect of +0.002 that flips to zero when an orthogonal part of the prompt is
+re-rendered is better read as noise than as the LM's residual contribution.
+Both passes agree on the part that carries the section: the tail is harmful, and
+the best achievable budget lands within 0.003 Pearson of the no-ranking baseline
+— marginally above it under pooled `Source:`, level with it under per-cell.
 
 ---
 
@@ -234,7 +293,8 @@ What this project actually ran on real Norman data, against §4 and §5:
 | D6 random-ranking decoder **[retrain]** | **not run as specified** |
 | D9 sign-counts-only | implemented; not run |
 | D10 perturbation-ID decoder **[retrain]** | **not run** |
-| P1–P5 prompt-channel arms | **none run** (one ~14 h generation pass each) |
+| P4 mismatched cell state | **partially addressed** — see below |
+| P1, P2, P3, P5 prompt-channel arms | **none run** (one ~49 h generation pass each) |
 
 **Two deviations from the spec's arm definitions matter for reading §2.** D6 and
 D7 are both marked `[retrain]`: the spec wants a decoder *retrained* on random
@@ -244,6 +304,17 @@ therefore "best achievable through the released decoder as fitted", not "best
 achievable by this decoder architecture" — a retrained oracle decoder could sit
 higher, which would *lower* every credit fraction above. No retrained arm was
 run, so §0 rule 3 (≥5 seeds) never came into force.
+
+**P4 is partially addressed, and should not be read as run.** §5 defines P4 as
+`Source:` taken from a different cell *of the wrong cell type*, asking whether
+the LM genuinely conditions on cell state or ignores it. The pooled-vs-per-cell
+contrast in §0 answers a weaker version of that question: it compares a real
+K562 control cell against a pooled average of K562 control cells, same cell
+type, so it tests sensitivity to *which* cell rather than to the wrong tissue.
+On that weaker question the answer is clear and two-sided — the LM does condition
+on `Source:` (the generated lists share only 0.285 of their genes between the two
+renderings), and that conditioning does not reach the metric (−0.005). A real P4
+with an A549 `Source:` on a K562 case would be a stronger test and is not run.
 
 **P5, the format control, was never run, and it is load-bearing by the spec's own
 argument.** §5 says that if neutral reformatting alone degrades performance, the
@@ -272,7 +343,8 @@ fires, and the headline number is substantially a decoder result.
 it by only 21.0% of the floor-to-ceiling band. A decoder with no
 perturbation-specific input whatsoever reproduces most of the score. This is the
 strongest conclusion the Norman data supports, and it is about the benchmark
-rather than about CellGemma.
+rather than about CellGemma. It does not depend on which prompt variant is used:
+on the per-cell `Source:` pass the same two figures are 89.2% and 19.6%.
 
 > **If D7 (ceiling) is close to D3:** the LM is saturating what the decoder can
 > express, and the decoder is the binding constraint.
@@ -324,9 +396,15 @@ already names the missing L1000 adapter as a blocker.
 Ordered by how much they threaten the result, not by cost:
 
 1. **Clearing the Phase 0 gate.** D3 is 0.27 Pearson below the published figure.
-   If a corrected prompt — a genuine per-cell `Source:` ranking first — recovers
-   the card's 0.74, every arm here is re-measuring a system that was
-   misconfigured, and §2's fraction is void. This is the one that matters.
+   If a corrected prompt recovers the card's 0.74, every arm here is
+   re-measuring a system that was misconfigured, and §2's fraction is void. This
+   is still the one that matters, but the leading candidate is now spent: a
+   genuine per-cell `Source:` ranking moves D3 by −0.005 (§0). The live
+   candidates are the `Mean Global prediction:` field, the sampling protocol,
+   and a metric definition that differs from the card's in a way the baseline
+   row would not expose — the baseline reproducing inside its error bar
+   constrains that last one but does not eliminate it, since the two rows share
+   the metric but not the prediction's dynamic range.
 2. **A retrained oracle decoder (D7 as specified).** A higher ceiling lowers
    every credit fraction. The current ceiling is the released checkpoint's, not
    the architecture's.
@@ -381,6 +459,16 @@ template:
   hash `62db24f80bdbce44…`.
 - LM revision `data/cellgemma/model@main#gen=f30e7fedb08b`, sampled at
   temperature 0.7, one sample per case per label.
+- Three generation passes, 130 cases each, no prompt hash shared between them:
+  pooled `Source:` under `Gene knockdown:`, the same under `Gene activation:`,
+  and per-cell `Source:` under `Gene knockdown:`. The per-cell pass renders
+  `Source:` from one of 9,702 GEO negative-control cells, assigned by
+  `sha256(seed|case_id)`. Its tail is **not** byte-identical to the release's
+  own rendering: 942 of 1,000 positions sit in an expression tie group and the
+  release's tie order is not a function of any released field, so one documented
+  rule (`gene_index`) is used instead. Cost of that choice, measured: our
+  rendering of a released cell shares 0.929 with the release's rendering of the
+  *same* cell, where two different released cells share 0.529 with each other.
 - Metric: `d3-shipped-lfc` (Pearson Δ on LFC), 2,000 bootstrap resamples **over
   perturbations, never cells**; paired for every arm comparison;
   Holm–Bonferroni within each arm family. A bootstrap p cannot fall below
@@ -388,6 +476,9 @@ template:
 - Artifacts: `d3_shipped_full130.json`, `d3_shipped_activation130.json`,
   `d3_shipped_full130_cap100.json`, `d3_shipped_activation130_cap100.json`,
   `truncation_knockdown.json`, `truncation_activation.json`,
-  `label_contrast.json`, `phase1_shipped.json`, `phase0_reproduction.json`.
-- 322 tests. Every deviation from `spec.md` is dated in
+  `label_contrast.json`, `phase1_shipped.json`, `phase0_reproduction.json`,
+  `d3_shipped_percell130.json`, `d3_shipped_percell130_k100.json`,
+  `truncation_percell130.json`, `source_contrast.json`,
+  `source_contrast_k100.json`.
+- 353 tests. Every deviation from `spec.md` is dated in
   [`prereg/deviations.md`](prereg/deviations.md).

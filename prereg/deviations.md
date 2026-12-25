@@ -1183,9 +1183,13 @@ process: a rebuild tomorrow would otherwise reassign every cell and invalidate a
 cache that cost over a day of GPU time. `TestChooseCell` spawns a fresh
 interpreter to pin that, since a single-process test cannot see it.
 
-**Status.** The 130-case pass under per-cell Source is running. Until it lands,
-the Phase 0 gate stays open and every figure in `RESULTS.md` continues to
-describe this harness's reproduction rather than the published system.
+**Status (2026-12-24).** The 130-case pass has landed, 49.2 h of generation, and
+is scored. **The Phase 0 gate stays open**: per-cell Source does not recover the
+card's figure, so every figure in `RESULTS.md` continues to describe this
+harness's reproduction rather than the published system. The deviation is closed
+in the sense that it has been *measured*, not in the sense that it was the
+cause. See the Result paragraph below, after the prediction it is scored
+against.
 
 **Prediction, recorded before the result.** The pooled profile shares 0.685 of
 its top-1,000 with a released cell, while two released cells share 0.529 with
@@ -1196,6 +1200,44 @@ would also swing wildly with the choice of control cell, and the card's
 +/- 0.02 on Norman says they do not. The expectation is therefore that per-cell
 Source moves D3 by well under 0.05 and does **not** clear the gate. Recording it
 here so the result cannot be rationalised either way after the fact.
+
+**Result, scored against that prediction (2026-12-24).** The prediction held, in
+the direction of slightly worse rather than better
+(`artifacts/credit_table/source_contrast.json`, `scripts/score_source.py`):
+
+```
+D3(per-cell Source) - D3(pooled Source) = -0.0048 [-0.0254, +0.0153], p = 0.64
+D3(per-cell) = +0.4640   vs   the card's 0.74 +/- 0.02   -> shortfall 0.276
+```
+
+Predicted |move| well under 0.05; measured 0.005. At a k=100 cap, where
+case-level noise is smaller, the contrast resolves to -0.0065 [-0.0116,
+-0.0010], Holm-adjusted 0.025 -- so per-cell Source is, if anything, *mildly
+harmful*, and the pooled profile was the easier of the two inputs.
+
+**Why this is a result and not a null.** The change propagated. The two prompts
+share 0.521 of their `Source:` genes; the generations that came back share only
+**0.285** (median Jaccard); and although both passes hit the token cap on 48 of
+130 cases, they agree on *which* cases only 88 times out of 130. The LM is
+therefore demonstrably conditioning on the cell -- it rewrites most of its gene
+list when the cell changes -- and that conditioning does not reach the metric.
+Sign agreement on the genes both passes name is 0.987, so what moves is
+membership, not direction.
+
+One reading of the project's earlier numbers does not survive this pass. Under
+the pooled prompt the LM's best truncation budget beat the no-ranking baseline
+by +0.0025 (k=50, Holm-adjusted 0.037, rejected); under per-cell Source the same
+budget gives +0.0001 [-0.0014, +0.0017], adjusted 0.92, retained. The optimum's
+*location* replicates (199 of 200 split-halves pick k=50); the small benefit at
+it does not. `RESULTS.md` Sec. 3 now says so.
+
+**Consequence.** The cell-state channel is ruled out as the cause of the Phase 0
+shortfall. The remaining candidates are the `Mean Global prediction:` field
+(P1/P2), the sampling protocol, and a metric definition that differs from the
+card's in a way the reproducing baseline row would not expose. The pooled pass
+remains the reported reference condition for every other arm, since re-running
+the activation, label-contrast, truncation and D2 family on per-cell prompts
+would cost ~50 h each and the two configurations agree to within 0.005.
 
 ```
 ## YYYY-MM-DD — <one-line summary>
